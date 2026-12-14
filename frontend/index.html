@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="JobRadar: Die intelligente Deep-Research Suchmaschine für versteckte KMU-Stellenangebote in Deutschland, Österreich und der Schweiz.">
+    <meta name="theme-color" content="#0e121e">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📡</text></svg>" type="image/svg+xml">
+    <title>JobRadar | Premium Deep-Research Job-Suchmaschine</title>
+    
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    
+    <!-- Lucide Icons für edle Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- Statisches CSS -->
+    <link rel="stylesheet" href="/static/style.css">
+    <!-- Statisches JS -->
+    <script defer src="/static/app.js"></script>
+</head>
+<body>
+    <div class="toast-container" id="toast-container"></div>
+
+    <!-- 0. AUTH SCREEN (Login / Registrierung — wird vor dem Onboarding gezeigt) -->
+    <div id="auth-screen" class="screen active">
+        <div class="glass-card onboarding-card">
+            <div class="brand">
+                <i data-lucide="radar" class="brand-icon"></i>
+                <h1>JobRadar</h1>
+                <p class="brand-tagline">Melde dich an, um dein persönliches Radar zu nutzen</p>
+            </div>
+
+            <!-- Umschalter Login / Registrieren -->
+            <div class="auth-tabs" style="display:flex; gap:8px; margin-bottom:20px;">
+                <button type="button" id="auth-tab-login" class="btn btn-primary" style="flex:1;" onclick="switchAuthMode('login')">Anmelden</button>
+                <button type="button" id="auth-tab-register" class="btn btn-outline" style="flex:1;" onclick="switchAuthMode('register')">Registrieren</button>
+            </div>
+
+            <form id="auth-form" onsubmit="handleAuthSubmit(event)">
+                <div class="form-group">
+                    <label for="auth-email">E-Mail-Adresse</label>
+                    <input type="email" id="auth-email" placeholder="z. B. du@example.com" autocomplete="username" required>
+                </div>
+                <div class="form-group">
+                    <label for="auth-password">Passwort</label>
+                    <input type="password" id="auth-password" placeholder="Mindestens 8 Zeichen" autocomplete="current-password" required>
+                </div>
+                <button type="submit" class="btn btn-primary btn-block">
+                    <i data-lucide="log-in"></i>
+                    <span id="auth-submit-label">Anmelden</span>
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- 1. ONBOARDING SCREEN -->
+    <div id="onboarding-screen" class="screen">
+        <div class="glass-card onboarding-card">
+            <div class="brand">
+                <i data-lucide="radar" class="brand-icon"></i>
+                <h1>JobRadar</h1>
+                <p class="brand-tagline">Die Deep-Research Suchmaschine für versteckte KMU-Jobs</p>
+            </div>
+            
+            <form id="onboarding-form" onsubmit="handleOnboarding(event)">
+                <!-- Arbeitsmodell -->
+                <div class="form-group">
+                    <label>Arbeitsmodell</label>
+                    <div class="radio-cards">
+                        <label class="radio-card active">
+                            <input type="radio" name="work_model" value="remote" onchange="toggleLocationFields(this)" checked>
+                            <i data-lucide="home"></i>
+                            <span>100% Remote</span>
+                        </label>
+                        <label class="radio-card">
+                            <input type="radio" name="work_model" value="hybrid" onchange="toggleLocationFields(this)">
+                            <i data-lucide="briefcase"></i>
+                            <span>Hybrid</span>
+                        </label>
+                        <label class="radio-card">
+                            <input type="radio" name="work_model" value="onsite" onchange="toggleLocationFields(this)">
+                            <i data-lucide="building-2"></i>
+                            <span>Vor Ort</span>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- Ort & Umkreis (Wird dynamisch ein-/ausgeblendet) -->
+                <div id="location-fields" class="form-row hidden">
+                    <div class="form-group col-6">
+                        <label for="city">Ort / Postleitzahl</label>
+                        <input type="text" id="city" placeholder="z. B. Düsseldorf" value="Düsseldorf">
+                    </div>
+                    <div class="form-group col-6">
+                        <label for="radius">Umkreis: <span id="radius-val">25</span> km</label>
+                        <input type="range" id="radius" min="5" max="150" value="25" oninput="document.getElementById('radius-val').innerText=this.value">
+                    </div>
+                </div>
+
+                <!-- Fachrichtung / Branche -->
+                <div class="form-group">
+                    <label for="industry">Fachrichtung / Branche</label>
+                    <select id="industry">
+                        <option value="IT">IT & Softwareentwicklung</option>
+                        <option value="Consulting">Consulting & Beratung</option>
+                        <option value="Finance">Finanzen & Controlling</option>
+                        <option value="Marketing">Marketing & Vertrieb</option>
+                        <option value="HR">Personalwesen & HR</option>
+                        <option value="Engineering">Ingenieurwesen & Technik</option>
+                        <option value="Logistics">Logistik & Supply Chain</option>
+                        <option value="Healthcare">Gesundheit & Medizin</option>
+                        <option value="Sonstiges">Sonstiges (Branche unbekannt)</option>
+                    </select>
+                </div>
+
+                <!-- Gewünschter Beruf / Suchbegriff -->
+                <div class="form-group" style="position: relative;">
+                    <label for="profession">Gewünschter Beruf / Suchbegriff (Optional)</label>
+                    <input type="text" id="profession" placeholder="z. B. Python Backend Entwickler, SCRUM Master, Junior Controller" autocomplete="off">
+                    <div id="profession-clarification" class="suggestions-dropdown hidden"></div>
+                </div>
+
+                <!-- Skills / Fähigkeiten Tag Input -->
+                <div class="form-group">
+                    <label>Fähigkeiten & Skills (Tippe einen Skill ein und drücke Enter oder Komma zum Hinzufügen, Klicke zum Löschen)</label>
+                    <div class="skills-input-container glass-card" style="padding: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; border: 1px solid var(--border-glass); background: rgba(0, 0, 0, 0.25); min-height: 50px;">
+                        <div id="onboarding-skills-tags" style="display: flex; flex-wrap: wrap; gap: 6px;"></div>
+                        <input type="text" id="onboarding-skills-input" placeholder="z. B. Python, FastAPI, SQL..." style="flex: 1; border: none; background: transparent; padding: 6px; font-size: 0.9rem; outline: none; min-width: 150px; color: #fff; width: auto !important; box-shadow: none !important;">
+                    </div>
+                </div>
+
+                <!-- Submit -->
+                <button type="submit" class="btn btn-primary btn-block">
+                    <i data-lucide="search-code"></i>
+                    <span>Deep-Research starten</span>
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- 2. DEEP SEARCH PROGRESS SCREEN (Fortschrittsanzeige des Crawlers) -->
+    <div id="progress-screen" class="screen">
+        <div class="glass-card progress-card">
+            <div class="radar-container">
+                <div class="radar-sweep"></div>
+                <i data-lucide="radar" class="radar-center-icon"></i>
+            </div>
+            <h2>Tiefenrecherche läuft...</h2>
+            <p class="progress-tagline">Das System durchsucht Register, Karten und Karriereseiten nach versteckten KMUs.</p>
+            
+            <div class="progress-bar-container">
+                <div class="progress-bar-fill" id="search-progress-fill" style="width: 0%"></div>
+            </div>
+            <div class="progress-percent" id="search-progress-percent">0%</div>
+
+            <div class="terminal-log">
+                <div class="terminal-header">
+                    <span class="dot red"></span>
+                    <span class="dot yellow"></span>
+                    <span class="dot green"></span>
+                    <span class="terminal-title">System Log</span>
+                </div>
+                <div class="terminal-body" id="terminal-body">
+                    <div class="log-line text-muted">Initialisiere asynchrone Such-Pipeline...</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 3. MAIN DASHBOARD SCREEN (Die eigentliche Anwendung) -->
+    <div id="main-screen" class="screen">
+        <!-- Hintergrund-Such-Indikator: Suche läuft, während der Nutzer schon im Dashboard ist -->
+        <div id="bg-search-banner" class="bg-search-banner" style="display:none;">
+            <div class="bg-search-icon"><i data-lucide="radar"></i></div>
+            <div class="bg-search-body">
+                <div class="bg-search-title" id="bg-search-title">Suche läuft im Hintergrund…</div>
+                <div class="bg-search-step" id="bg-search-step">Wird gestartet…</div>
+                <div class="bg-search-squares" id="bg-search-squares"></div>
+            </div>
+            <div class="bg-search-percent" id="bg-search-percent">0%</div>
+            <button class="bg-search-close" id="bg-search-close" onclick="hideBgSearchBanner(0)" title="Ausblenden" style="display:none;">&times;</button>
+        </div>
+        <div class="app-container">
+            <!-- Sidebar -->
+            <aside class="sidebar">
+                <div class="sidebar-brand">
+                    <i data-lucide="radar"></i>
+                    <span>JobRadar</span>
+                </div>
+                <nav class="sidebar-menu">
+                    <a href="#" class="menu-item active" data-tab="dashboard" onclick="switchTab('dashboard')">
+                        <i data-lucide="layout-dashboard"></i>
+                        <span>Dashboard</span>
+                    </a>
+                    <a href="#" class="menu-item" data-tab="screener" onclick="switchTab('screener')">
+                        <i data-lucide="list-filter"></i>
+                        <span>Job-Screener</span>
+                    </a>
+                    <a href="#" class="menu-item" data-tab="kanban" onclick="switchTab('kanban')">
+                        <i data-lucide="kanban-square"></i>
+                        <span>Bewerbungen</span>
+                    </a>
+                    <a href="#" class="menu-item" data-tab="profile" onclick="switchTab('profile')">
+                        <i data-lucide="user"></i>
+                        <span>Mein Profil</span>
+                    </a>
+                </nav>
+                <div class="sidebar-footer">
+                    <button class="btn btn-outline btn-block" onclick="resetApp()">
+                        <i data-lucide="refresh-cw"></i>
+                        <span>Neue Suche</span>
+                    </button>
+                    <button class="btn btn-outline btn-block" onclick="handleLogout()" style="margin-top:8px;">
+                        <i data-lucide="log-out"></i>
+                        <span>Abmelden</span>
+                    </button>
+                </div>
+            </aside>
+
+            <!-- Main Content Area -->
+            <main class="content-area">
+                <!-- Top Header -->
+                <header class="content-header">
+                    <div class="header-search">
+                        <i data-lucide="search"></i>
+                        <input type="text" id="global-search" placeholder="Durchsuche Stellenangebote via FTS5..." oninput="handleGlobalSearch(this.value)">
+                    </div>
+                    
+                    <!-- NEU: DYNAMISCHER KI-MATCH-FILTER -->
+                    <div class="header-ki-filter glass-card">
+                        <i data-lucide="sparkles" class="text-purple"></i>
+                        <input type="text" id="target-role-filter" placeholder="KI-Match-Fokus (z. B. Python Entwickler)...">
+                        <button class="btn-ki-update" id="btn-recalculate" onclick="recalculateScores()">
+                            <i data-lucide="refresh-cw"></i>
+                            <span>Scores berechnen</span>
+                        </button>
+                    </div>
+
+                    <div class="header-profile" id="user-profile-badge">
+                        <i data-lucide="user-circle"></i>
+                        <span id="profile-name">Kandidat</span>
+                    </div>
+                </header>
+
+                <!-- TAB: DASHBOARD -->
+                <section id="tab-dashboard" class="tab-content active">
+                    <div class="dashboard-stats">
+                        <div class="stat-card glass-card">
+                            <div class="stat-icon purple"><i data-lucide="briefcase"></i></div>
+                            <div class="stat-info">
+                                <h3>Gefundene Stellen</h3>
+                                <p id="stat-total-jobs">0</p>
+                            </div>
+                        </div>
+                        <div class="stat-card glass-card">
+                            <div class="stat-icon green"><i data-lucide="trending-up"></i></div>
+                            <div class="stat-info">
+                                <h3>Ø Fit-Score</h3>
+                                <p id="stat-avg-score">0%</p>
+                            </div>
+                        </div>
+                        <div class="stat-card glass-card">
+                            <div class="stat-icon blue"><i data-lucide="building-2"></i></div>
+                            <div class="stat-info">
+                                <h3>Gescannte KMUs</h3>
+                                <p id="stat-total-companies">0</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Bleibender Such-Report: erscheint nach Abschluss eines Laufs und
+                         bleibt sichtbar, bis er geschlossen oder eine neue Suche gestartet wird. -->
+                    <div id="search-report" class="glass-card" style="display:none; margin-bottom:1.25rem; padding:1.1rem 1.3rem; border-left:4px solid var(--purple, #8b5cf6);">
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap;">
+                            <h2 id="search-report-title" style="margin:0; display:flex; align-items:center; gap:.5rem; font-size:1.05rem;">
+                                <i data-lucide="clipboard-list"></i> <span>Letzter Suchlauf</span>
+                            </h2>
+                            <button id="search-report-close" type="button" title="Report schließen"
+                                    onclick="document.getElementById('search-report').style.display='none'"
+                                    style="background:none; border:none; cursor:pointer; color:var(--text-muted,#94a3b8); padding:.25rem;">
+                                <i data-lucide="x"></i>
+                            </button>
+                        </div>
+                        <div id="search-report-funnel" style="display:flex; flex-wrap:wrap; gap:.5rem; margin:.85rem 0 .25rem;"></div>
+                        <p id="search-report-hint" class="text-muted" style="margin:.4rem 0 0; font-size:.9rem; line-height:1.4;"></p>
+                    </div>
+
+                    <!-- Highlight: Top Empfehlungen -->
+                    <div class="dashboard-grid">
+                        <div class="grid-card glass-card col-8">
+                            <h2><i data-lucide="sparkles" class="text-purple"></i> Top-Empfehlungen für dich</h2>
+                            <div class="recommendations-list" id="recommendations-list">
+                                <!-- Wird dynamisch befüllt -->
+                                <p class="text-muted text-center py-4">Keine Empfehlungen vorhanden. Starte eine Suche!</p>
+                            </div>
+                        </div>
+                        
+                        <div class="grid-card glass-card col-4">
+                            <h2><i data-lucide="clock" class="text-blue"></i> Letzte Aktivitäten</h2>
+                            <div class="activity-timeline" id="activity-timeline">
+                                <div class="timeline-item">
+                                    <div class="timeline-badge"><i data-lucide="check"></i></div>
+                                    <div class="timeline-content">
+                                        <h4>Datenbank bereit</h4>
+                                        <p>System initialisiert und bereit für Abfragen.</p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB: JOB SCREENER -->
+                <section id="tab-screener" class="tab-content">
+                    <div class="screener-filters glass-card">
+                        <div class="filter-group">
+                            <label for="filter-score">Mindest-Fit-Score: <span id="filter-score-val">0</span>%</label>
+                            <input type="range" id="filter-score" min="0" max="100" value="0" oninput="handleScoreFilter(this.value)">
+                        </div>
+                        <div class="filter-group">
+                            <label for="filter-status">Bewerbungsstatus</label>
+                            <select id="filter-status" onchange="handleStatusFilter(this.value)">
+                                <option value="">Alle Status</option>
+                                <option value="new">Neu</option>
+                                <option value="applied">Beworben</option>
+                                <option value="interviewing">Gespräch</option>
+                                <option value="rejected">Absage</option>
+                            </select>
+                        </div>
+                        <div class="filter-group">
+                            <label for="filter-company">Firma filtern</label>
+                            <input type="text" id="filter-company" placeholder="z. B. Active Value..." oninput="handleCompanyFilter(this.value)">
+                        </div>
+                        <div class="filter-group">
+                            <label for="filter-city">Ort filtern</label>
+                            <input type="text" id="filter-city" placeholder="z. B. Düsseldorf..." oninput="handleCityFilter(this.value)">
+                        </div>
+                        <div class="filter-group">
+                            <label for="filter-sort">Sortierung</label>
+                            <select id="filter-sort" onchange="handleSortFilter(this.value)">
+                                <option value="display_score_desc">Aktuell &amp; Relevant</option>
+                                <option value="score_desc">Fit-Score (Hoch → Tief)</option>
+                                <option value="date_desc">Neueste zuerst</option>
+                                <option value="company_asc">Firma (A → Z)</option>
+                                <option value="title_asc">Titel (A → Z)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="table-container glass-card">
+                        <table class="data-table" id="jobs-table">
+                            <thead>
+                                <tr>
+                                    <th>Stellenbezeichnung</th>
+                                    <th>Unternehmen</th>
+                                    <th>Ort</th>
+                                    <th>Fit-Score</th>
+                                    <th>Gehalt</th>
+                                    <th>Aktualität</th>
+                                    <th>Aktionen</th>
+                                </tr>
+                            </thead>
+                            <tbody id="jobs-table-body">
+                                <tr>
+                                    <td colspan="7" class="text-center text-muted py-4">Keine Daten vorhanden.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+
+                <!-- TAB: KANBAN BOARD -->
+                <section id="tab-kanban" class="tab-content">
+                    <div class="kanban-board">
+                        <!-- Spalte: Neu -->
+                        <div class="kanban-column" id="col-new">
+                            <div class="kanban-header">
+                                <h3>Neu</h3>
+                                <span class="badge" id="badge-new">0</span>
+                            </div>
+                            <div class="kanban-cards" id="cards-new" ondragover="allowDrop(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event, 'new')"></div>
+                        </div>
+                        <!-- Spalte: Beworben -->
+                        <div class="kanban-column" id="col-applied">
+                            <div class="kanban-header">
+                                <h3>Beworben</h3>
+                                <span class="badge" id="badge-applied">0</span>
+                            </div>
+                            <div class="kanban-cards" id="cards-applied" ondragover="allowDrop(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event, 'applied')"></div>
+                        </div>
+                        <!-- Spalte: Gespräch -->
+                        <div class="kanban-column" id="col-interviewing">
+                            <div class="kanban-header">
+                                <h3>Gespräch</h3>
+                                <span class="badge" id="badge-interviewing">0</span>
+                            </div>
+                            <div class="kanban-cards" id="cards-interviewing" ondragover="allowDrop(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event, 'interviewing')"></div>
+                        </div>
+                        <!-- Spalte: Absagen/Archiv -->
+                        <div class="kanban-column" id="col-rejected">
+                            <div class="kanban-header">
+                                <h3>Absagen</h3>
+                                <span class="badge" id="badge-rejected">0</span>
+                            </div>
+                            <div class="kanban-cards" id="cards-rejected" ondragover="allowDrop(event)" ondragleave="handleDragLeave(event)" ondrop="handleDrop(event, 'rejected')"></div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB: MEIN PROFIL -->
+                <section id="tab-profile" class="tab-content">
+                    <div class="optimizer-grid">
+                        <!-- Linker Bereich: Identity & Preferences -->
+                        <div class="glass-card col-6" style="display: flex; flex-direction: column; gap: 20px;">
+                            <h2><i data-lucide="user" class="text-purple"></i> Persönliche Daten</h2>
+                            <div class="form-group">
+                                <label for="profile-name-input">Vollständiger Name</label>
+                                <input type="text" id="profile-name-input" class="form-control" placeholder="z. B. Alex Beispiel">
+                            </div>
+                            <div class="form-group">
+                                <label for="profile-email-input">E-Mail-Adresse</label>
+                                <input type="email" id="profile-email-input" class="form-control" placeholder="z. B. name@example.com">
+                            </div>
+                            
+                            <h2 style="margin-top: 15px;"><i data-lucide="sliders" class="text-blue"></i> Such-Präferenzen</h2>
+                            <div class="form-group">
+                                <label for="profile-profession-input">Gewünschter Beruf / Rolle</label>
+                                <input type="text" id="profile-profession-input" class="form-control" placeholder="z. B. Python Backend Entwickler">
+                            </div>
+                            <div class="form-group">
+                                <label for="profile-city-input">Wunschort</label>
+                                <input type="text" id="profile-city-input" class="form-control" placeholder="z. B. Düsseldorf">
+                            </div>
+                            <div class="form-row">
+                                <div class="form-group col-6">
+                                    <label for="profile-radius-input">Umkreis (km)</label>
+                                    <input type="number" id="profile-radius-input" class="form-control" min="0" max="150" value="25">
+                                </div>
+                                <div class="form-group col-6">
+                                    <label for="profile-workmodel-select">Arbeitsmodell</label>
+                                    <select id="profile-workmodel-select" class="form-control">
+                                        <option value="remote">100% Remote</option>
+                                        <option value="hybrid">Hybrid</option>
+                                        <option value="onsite">Vor Ort</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="profile-experience-select">Erfahrungsniveau</label>
+                                <select id="profile-experience-select" class="form-control">
+                                    <option value="">Keine Angabe</option>
+                                    <option value="Einstieg / Junior">Einstieg / Junior</option>
+                                    <option value="Berufserfahren / Mid-Level">Berufserfahren / Mid-Level</option>
+                                    <option value="Senior">Senior</option>
+                                    <option value="Lead / Management">Lead / Management</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="profile-priorities-input">Was mir wichtig ist (Optional)</label>
+                                <textarea id="profile-priorities-input" class="form-control" rows="3" maxlength="500"
+                                    placeholder="z. B. flexible Arbeitszeiten, wenig Reisetätigkeit, starke Lernkultur, Fokus auf Backend..."></textarea>
+                                <small class="text-muted">Fließt in die KI-Bewertung ein (max. 500 Zeichen).</small>
+                            </div>
+                        </div>
+                        
+                        <!-- Rechter Bereich: Skills & Speichern -->
+                        <div class="glass-card col-6" style="display: flex; flex-direction: column; justify-content: space-between; gap: 20px;">
+                            <div>
+                                <h2><i data-lucide="sparkles" class="text-green"></i> Fähigkeiten & Fachgebiete (Skills)</h2>
+                                <p class="text-muted mb-4" style="font-size: 0.85rem; line-height: 1.4;">
+                                    Verwalte deine Skills. Füge neue Begriffe durch Drücken von <strong>Enter</strong> oder <strong>Komma</strong> hinzu. Klicke auf ein Kreuz, um eine Fähigkeit zu entfernen.
+                                </p>
+                                
+                                <div class="form-group">
+                                    <div class="skills-input-container glass-card" style="padding: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; border: 1px solid var(--border-glass); background: rgba(0, 0, 0, 0.25); min-height: 120px; align-content: flex-start;">
+                                        <div id="profile-skills-tags" style="display: flex; flex-wrap: wrap; gap: 6px;"></div>
+                                        <input type="text" id="profile-skills-input" placeholder="Skill eingeben..." style="flex: 1; border: none; background: transparent; padding: 6px; font-size: 0.9rem; outline: none; min-width: 120px; color: #fff; width: auto !important; box-shadow: none !important;">
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div style="border-top: 1px solid var(--border-glass); padding-top: 20px; margin-top: 20px;">
+                                <button id="btn-save-profile" class="btn btn-primary btn-block" onclick="saveUserProfile()">
+                                    <i data-lucide="save"></i>
+                                    <span>Änderungen speichern & Scores anpassen</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- TAB: MARKTANALYSE & STATS -->
+                <section id="tab-market-insights" class="tab-content">
+                    <div class="dashboard-stats mb-4">
+                        <div class="stat-card glass-card">
+                            <div class="stat-icon purple"><i data-lucide="pie-chart"></i></div>
+                            <div class="stat-info">
+                                <h3>Gefragtester Skill</h3>
+                                <p id="market-top-skill">Python</p>
+                            </div>
+                        </div>
+                        <div class="stat-card glass-card">
+                            <div class="stat-icon green"><i data-lucide="banknote"></i></div>
+                            <div class="stat-info">
+                                <h3>Ø Gehaltsschätzung</h3>
+                                <p id="market-avg-salary">68.000 €</p>
+                            </div>
+                        </div>
+                        <div class="stat-card glass-card">
+                            <div class="stat-icon blue"><i data-lucide="map-pin"></i></div>
+                            <div class="stat-info">
+                                <h3>KMU-Dichte</h3>
+                                <p id="market-kmu-density">Hoch</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="dashboard-grid">
+                        <div class="grid-card glass-card col-6" style="flex: 0 0 calc(50% - 12px);">
+                            <h2><i data-lucide="bar-chart-3" class="text-purple"></i> Skill-Nachfrage der KMUs in deiner Region</h2>
+                            <p class="text-muted mb-4" style="font-size: 0.85rem; line-height: 1.4;">Diese Fähigkeiten werden von den gecrawlten Unternehmen am häufigsten in ihren Stellenanzeigen gefordert.</p>
+                            <div class="market-chart-container" id="market-skills-chart" style="display: flex; flex-direction: column; gap: 14px; margin-top: 20px;">
+                                <!-- Dynamische Skill-Balken -->
+                            </div>
+                        </div>
+                        
+                        <div class="grid-card glass-card col-6" style="flex: 0 0 calc(50% - 12px);">
+                            <h2><i data-lucide="compass" class="text-blue"></i> Regionaler Marktchancen-Index</h2>
+                            <p class="text-muted mb-4" style="font-size: 0.85rem; line-height: 1.4;">Eine datenbasierte Einschätzung deines IT-Profils auf dem aktuellen regionalen KMU-Markt.</p>
+                            <div class="insights-index-container" style="display: flex; flex-direction: column; align-items: center; margin-top: 20px;">
+                                <div class="market-score-gauge" style="width: 110px; height: 110px; border-radius: 50%; border: 4px solid var(--primary); display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(263,70,60,0.05); box-shadow: 0 0 20px var(--primary-glow); margin-bottom: 20px;">
+                                    <div class="gauge-value" id="market-score-val" style="font-size: 2.2rem; font-weight: 800; color: var(--primary-light);">82</div>
+                                    <div class="gauge-label" style="font-size: 0.7rem; text-transform: uppercase; color: var(--text-muted); font-weight: 600; letter-spacing: 0.05em;">Score</div>
+                                </div>
+                                <div class="market-bullets mt-4" id="market-bullets-list" style="width: 100%; border-top: 1px solid var(--border-glass); padding-top: 16px; display: flex; flex-direction: column; gap: 10px; text-align: left;">
+                                    <!-- Dynamische Insights-Aufzählung -->
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </main>
+        </div>
+    </div>
+
+    <!-- 4. DETAILED MODAL (Für die Job-Detailanalyse) -->
+    <div id="detail-modal" class="modal">
+        <div class="modal-content glass-card">
+            <span class="close-modal" onclick="closeModal()">&times;</span>
+            <div class="modal-header">
+                <h1 id="modal-job-title">Python Senior Developer</h1>
+                <div class="modal-subtitle">
+                    <span id="modal-company-name">Müller IT GmbH</span> &bull; 
+                    <span id="modal-company-location">Düsseldorf</span>
+                </div>
+            </div>
+            
+            <div class="modal-body">
+                <div class="fit-score-large-container">
+                    <div class="fit-score-circle">
+                        <span id="modal-fit-score">85</span>%
+                        <div class="fit-label">Match</div>
+                    </div>
+                </div>
+
+                <div class="modal-tabs">
+                    <button class="modal-tab-btn active" onclick="switchModalTab(event, 'modal-tab-match')">KI-Analyse</button>
+                    <button class="modal-tab-btn" onclick="switchModalTab(event, 'modal-tab-text')">Stellentext</button>
+                </div>
+
+                <div id="modal-tab-match" class="modal-tab-content active">
+                    <div class="match-analysis-grid">
+                        <div class="analysis-box pros">
+                            <h3><i data-lucide="check-circle-2"></i> Vorteile</h3>
+                            <ul id="modal-pros-list"></ul>
+                        </div>
+                        <div class="analysis-box cons">
+                            <h3><i data-lucide="alert-circle"></i> Nachteile & Lücken</h3>
+                            <ul id="modal-cons-list"></ul>
+                        </div>
+                    </div>
+                    <div class="analysis-box red-flags mt-4" id="modal-red-flags-container">
+                        <h3><i data-lucide="shield-alert" class="text-red"></i> Potenzielle Red Flags</h3>
+                        <ul id="modal-red-flags-list" class="text-red"></ul>
+                    </div>
+                </div>
+
+                <div id="modal-tab-text" class="modal-tab-content">
+                    <pre class="raw-job-text" id="modal-raw-text"></pre>
+                </div>
+            </div>
+            
+            <div class="modal-footer">
+                <a href="#" id="modal-website-link" target="_blank" rel="noopener noreferrer" class="btn btn-outline"><i data-lucide="external-link"></i> Website besuchen</a>
+            </div>
+        </div>
+    </div>
+
+</body>
+</html>

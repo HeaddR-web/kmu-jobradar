@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Ladebalken-Vorschau</title>
+<style>
+  body { background:#0a0c14; color:#e2e8f0; font-family:system-ui,Segoe UI,sans-serif; padding:30px; }
+  h1 { font-size:1.05rem; font-weight:600; }
+  p.hint { color:#94a3b8; font-size:.85rem; max-width:560px; }
+  .row { margin:24px 0; }
+  .lbl { font-size:.82rem; color:#b9a6ff; margin-bottom:8px; font-weight:600; }
+  .banner { width:360px; background:rgba(20,22,34,.92); border:1px solid rgba(124,92,255,.45);
+            border-radius:16px; padding:14px 18px; box-shadow:0 12px 40px rgba(0,0,0,.45); }
+  .cap { display:flex; justify-content:space-between; font-size:.68rem; color:#94a3b8; margin-bottom:5px; }
+  .bar { display:grid; grid-auto-rows:1fr; gap:1px; height:20px; position:relative; }
+  .sq { width:100%; height:100%; border-radius:1px; background:rgba(255,255,255,.04); }
+  .knob { position:absolute; top:-2px; bottom:-2px; width:8px; border-radius:4px; background:#fff;
+          box-shadow:0 0 8px rgba(185,166,255,.95),0 0 2px rgba(255,255,255,.9); transform:translateX(-50%); }
+  .ctrl { margin:18px 0 6px; } input[type=range] { width:360px; accent-color:#7c5cff; }
+</style>
+</head>
+<body>
+  <h1>Welche Variante kommt dem Claude-„Aufwand"-Balken am nächsten?</h1>
+  <p class="hint">Zieh den Regler (v. a. auf ~30–60 % testen, da unterscheiden sie sich am meisten) und sag mir A, B oder C — oder beschreib, was noch fehlt.</p>
+  <div class="ctrl"><label>Fortschritt: <b id="pv">55</b>%<br><input type="range" id="p" min="0" max="100" value="55"></label></div>
+
+  <div class="row"><div class="lbl">A — durchgehendes Dither-Raster (links dünn → rechts dicht), Knopf zeigt Fortschritt</div>
+    <div class="banner"><div class="cap"><span>Schneller</span><span>Intelligenter</span></div><div class="bar" id="A"></div></div></div>
+
+  <div class="row"><div class="lbl">B — voll bis zum Knopf, danach „zerfällt" es nach rechts in Pixel</div>
+    <div class="banner"><div class="cap"><span>Schneller</span><span>Intelligenter</span></div><div class="bar" id="B"></div></div></div>
+
+  <div class="row"><div class="lbl">C — aktuell live (Dither nur im gefüllten Teil, rechts leer)</div>
+    <div class="banner"><div class="cap"><span>Schneller</span><span>Intelligenter</span></div><div class="bar" id="C"></div></div></div>
+
+<script>
+const COLS = 48, ROWS = 3;
+const BAYER = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]].map(r => r.map(v => (v + 0.5) / 16));
+function build(id){
+  const w = document.getElementById(id);
+  w.style.gridTemplateColumns = `repeat(${COLS},1fr)`;
+  for (let r=0;r<ROWS;r++) for (let c=0;c<COLS;c++){
+    const s=document.createElement('div'); s.className='sq'; s.dataset.r=r; s.dataset.c=c; w.appendChild(s);
+  }
+  const k=document.createElement('div'); k.className='knob'; w.appendChild(k);
+}
+const pc = a => `rgba(150,120,255,${a.toFixed(3)})`;
+function render(id, variant, p){
+  const w = document.getElementById(id);
+  w.querySelectorAll('.sq').forEach(s => {
+    const c=+s.dataset.c, r=+s.dataset.r, cf=c/(COLS-1), thr=BAYER[r%4][c%4];
+    let bg='rgba(255,255,255,.035)';
+    if (variant==='A'){ const d=cf; if (d>=thr){ const a = cf<=p ? (0.5+d*0.5) : (0.13+d*0.17); bg=pc(a); } }
+    else if (variant==='B'){ if (cf<=p){ bg=pc(0.85); } else { const d=(cf-p)/Math.max(1e-6,1-p); if ((1-d)>=thr) bg=pc(0.5*(1-d)+0.12); } }
+    else { if (p>0 && cf<=p){ const d=cf/p; if (d>=thr) bg=pc(0.35+d*0.55); } }
+    s.style.background=bg;
+  });
+  const k=w.querySelector('.knob'); k.style.left=(p*100)+'%'; k.style.display=(p>0.005&&p<0.999)?'block':'none';
+}
+['A','B','C'].forEach(build);
+function all(){ const p=+document.getElementById('p').value/100; document.getElementById('pv').textContent=Math.round(p*100);
+  render('A','A',p); render('B','B',p); render('C','C',p); }
+document.getElementById('p').addEventListener('input', all); all();
+</script>
+</body>
+</html>

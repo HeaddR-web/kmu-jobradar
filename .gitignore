@@ -1,0 +1,36 @@
+# Python build artifacts
+__pycache__/
+*.pyc
+*.pyo
+
+# Python virtualenvs (local dev/test)
+.venv/
+venv/
+
+# Secrets & local config
+.env
+backend/.env
+
+# Runtime-Datenbank (nicht ins Repo — enthält Nutzer-/Suchdaten)
+# *.db deckt auch einen via JOBRADAR_DB_PATH konfigurierten Datenort ab.
+backend/jobradar.db
+*.db
+*.db-wal
+*.db-shm
+
+# Dedizierter Datenordner (optionaler JOBRADAR_DB_PATH-Speicherort)
+data/
+
+# Database backups / local copies
+*.bak
+*.backup-*
+backend/*.backup-*
+
+# Worktrees (ce-work parallel subagents)
+.claude/worktrees/
+
+# Persönlicher Job-Radar (CV-Profil + Tagesreports, nicht Teil des Produkts)
+radar-persoenlich/
+
+# macOS-Finder-Metadaten
+.DS_Store
