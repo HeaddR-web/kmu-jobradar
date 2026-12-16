@@ -538,7 +538,15 @@ class MatchingEngine:
         return cls._rule_based_matching(text, user_profile)
 
     @staticmethod
-    def _extract_title_from_text(job_text: str) -> str:
+    def _titel_saeubern(zeile: str) -> str:
+        """Entfernt Aufzählungszeichen am Rand, ohne ein "(m/w/d)" am Ende anzuschneiden."""
+        titel = zeile.strip(" -*#•[]()")
+        if titel.count("(") > titel.count(")"):
+            titel += ")"
+        return titel
+
+    @classmethod
+    def _extract_title_from_text(cls, job_text: str) -> str:
         """
         Extrahiert den wahrscheinlichsten Jobtitel aus dem Rohtext einer Stellenanzeige.
         Sucht nach Gender-Markierungen und bekannten Rollen-Keywords.
@@ -556,21 +564,21 @@ class MatchingEngine:
         # 1. Suche nach Zeilen mit Gender-Markierungen (sehr starkes Indiz für einen Jobtitel)
         for line in lines[:15]:
             if any(marker in line.lower() for marker in gender_markers):
-                clean_line = line.strip(" -*#•[]()")
+                clean_line = cls._titel_saeubern(line)
                 if 5 < len(clean_line) < 120:
                     return clean_line
 
         # 2. Suche nach Zeilen mit bekannten Job-Keywords
         for line in lines[:15]:
             if any(keyword in line.lower() for keyword in role_keywords):
-                clean_line = line.strip(" -*#•[]()")
+                clean_line = cls._titel_saeubern(line)
                 if 5 < len(clean_line) < 100:
                     return clean_line
 
         # 3. Fallback auf die erste aussagekräftige Zeile
         if lines:
             for line in lines[:5]:
-                clean_line = line.strip(" -*#•[]()")
+                clean_line = cls._titel_saeubern(line)
                 if 5 < len(clean_line) < 80:
                     return clean_line
 

@@ -6,12 +6,6 @@ migrations.py, telegram_bot.py). Dieses Modul bündelt das Laden der `.env`-Date
 an einer Stelle und dokumentiert die erwarteten Variablen. Die bestehenden
 verteilten `os.environ.get(...)`-Aufrufe bleiben gültig: `load_env()` füllt
 `os.environ`, sodass sich an den Lesestellen nichts ändern muss.
-
-WICHTIG (Geheimnis-Rotation vor Deploy auf einen geteilten Server):
-Der in der Git-Historie eingecheckte GEMINI_API_KEY (und ggf. weitere Credentials
-in backend/.env) gilt als kompromittiert. Vor dem ersten Deploy auf einen
-geteilten/öffentlichen Server MUSS der Betreiber diese Keys rotieren — das ist
-eine manuelle Betreiber-Aktion, die nicht automatisiert werden kann.
 """
 import os
 from pathlib import Path

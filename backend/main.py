@@ -42,10 +42,6 @@ from contextlib import asynccontextmanager
 # ein konfigurierter DB-Pfad (JOBRADAR_DB_PATH) bereits beim Auflösen von database.DB_PATH
 # greift. config.load_env() füllt nur os.environ; die verteilten os.environ.get(...)-
 # Lesestellen in den übrigen Backend-Modulen bleiben gültig.
-#
-# SICHERHEITSHINWEIS (Betreiber-Aktion vor Deploy auf einen geteilten Server):
-# Der in der Git-Historie eingecheckte GEMINI_API_KEY (und ggf. weitere Credentials in
-# backend/.env) ist kompromittiert und MUSS vor dem ersten Deploy rotiert werden.
 import config
 if config.load_env():
     print("[Config] .env-Konfiguration erfolgreich geladen.")

@@ -498,6 +498,20 @@ async def test_kein_gemini_weg():
 # ============================================================
 # 11. COMPOUND KEYWORDS: Bindestrich-Normalisierung
 # ============================================================
+def test_titel_klammer():
+    """Regression: "(m/w/d)" am Titelende verlor früher die schließende Klammer."""
+    print('\n--- Titel mit Klammer am Ende ---')
+    from matching_engine import MatchingEngine
+    faelle = {
+        "Python Entwickler (m/w/d)\nText": "Python Entwickler (m/w/d)",
+        "* Python Entwickler (m/w/d) *\nText": "Python Entwickler (m/w/d)",
+        "Senior Berater\nText": "Senior Berater",
+    }
+    for text, soll in faelle.items():
+        ist = MatchingEngine._extract_title_from_text(text)
+        (ok if ist == soll else fail)(f'Titel {ist!r}, erwartet {soll!r}')
+
+
 def test_compound_keyword_matching():
     print('\n--- Compound Keywords: Bindestrich-Normalisierung ---')
     import re as _re
@@ -790,6 +804,7 @@ async def main():
     test_ba_angebotsart_guard()
     await test_ba_description_fallback()
     await test_kein_gemini_weg()
+    test_titel_klammer()
     test_compound_keyword_matching()
     test_json_ld_extraction()
     test_multi_source_confidence()

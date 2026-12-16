@@ -1,8 +1,14 @@
 # JobRadar
 
+[![Tests](https://github.com/HeaddR-web/kmu-jobradar/actions/workflows/tests.yml/badge.svg)](https://github.com/HeaddR-web/kmu-jobradar/actions/workflows/tests.yml)
+
 Viele Stellen kleiner und mittlerer Firmen stehen in keinem großen Jobportal. JobRadar sucht deshalb vom Ort aus: Es holt das lokale Stellen-Inventar im Umkreis, findet die Karriereseiten und Bewerbungs-Boards der Firmen dort und sortiert die Treffer nach Passung zu einem Profil.
 
 Ein privates Werkzeug für die eigene Jobsuche. Dieses Repository ist eine bereinigte Fassung zum Ansehen.
+
+![Job-Screener mit sieben Stellen, bewertet nach Passung zum Suchbegriff IT Prozessautomatisierung](bilder/screener.png)
+
+Demo-Modus mit erfundenen Firmen und Stellen, die Bewertung rechnet echt.
 
 ## Wie es arbeitet
 
@@ -24,7 +30,7 @@ Der Crawler ruft fremde Adressen auf, deshalb:
 
 ## Tests
 
-15 Testdateien unter [`backend/`](backend), darunter URL-Sicherheit, Nutzer-Isolation, Migration, Regression und Quellen. Die schnellen Unit-Tests:
+15 Testdateien unter [`backend/`](backend), darunter URL-Sicherheit, Nutzer-Isolation, Migration, Regression und Quellen. Die schnellen Unit-Tests laufen bei jedem Push auf GitHub, lokal so:
 
 ```bash
 cd backend
@@ -41,7 +47,9 @@ cd backend
 .venv/bin/python3 main.py
 ```
 
-Danach `http://localhost:8000` öffnen. Unter Windows geht es auch per `start.bat`, unter macOS per `start.command`. Einstellungen sind optional, die Vorlage liegt in [`backend/.env.example`](backend/.env.example).
+Danach `http://localhost:8000` öffnen. Nur ansehen geht mit `.venv/bin/python3 demo.py`: eigene Datenbank, sieben erfundene Stellen, Adresse und Zugang stehen in der Ausgabe.
+
+ Unter Windows geht es auch per `start.bat`, unter macOS per `start.command`. Einstellungen sind optional, die Vorlage liegt in [`backend/.env.example`](backend/.env.example).
 
 ## Technik
 

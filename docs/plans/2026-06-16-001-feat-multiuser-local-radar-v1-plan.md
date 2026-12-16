@@ -222,13 +222,13 @@ flowchart LR
 - Requirements: R15.
 - Dependencies: keine (kann parallel laufen).
 - Files: `backend/.env` (entfernen aus Git-Tracking), `.gitignore`, neue `backend/config.py` (zentrale Env-Lesung), `backend/main.py` (CORS), `backend/test_integration.py` (isolierte Test-DB), `backend/requirements.txt`.
-- Approach: `backend/.env` aus dem Tracking nehmen und in `.gitignore` aufnehmen. **Blockierende Vorbedingung vor dem ersten Deploy auf den geteilten Server:** der Betreiber bestätigt die Rotation des Gemini-Keys (und weiterer in `.env` enthaltener Credentials) — der eingecheckte Key ist über die Git-Historie kompromittiert. CORS: die ungültige Kombination `allow_origins=["*"]` + `allow_credentials=True` (`backend/main.py:76-82`) durch eine konkrete Origin-Liste ersetzen, per Env-Var konfigurierbar. `test_integration.py` (`:22-28`) auf eine temporäre DB umstellen, damit es die Produktions-DB nicht löscht. `requirements.txt`: `google-generativeai>=0.3.1` durch das tatsächlich importierte `google-genai` ersetzen (sonst Import-Fehler bei frischer Installation) und ungenutztes `pdfplumber` entfernen. Das zentrale `config.py` nur einführen, wenn mindestens zwei Backend-Dateien Env-Vars lesen — sonst die Lesung in `backend/main.py:33-42` an Ort und Stelle korrigieren.
+- Approach: `backend/.env` aus dem Tracking nehmen und in `.gitignore` aufnehmen. CORS: die ungültige Kombination `allow_origins=["*"]` + `allow_credentials=True` (`backend/main.py:76-82`) durch eine konkrete Origin-Liste ersetzen, per Env-Var konfigurierbar. `test_integration.py` (`:22-28`) auf eine temporäre DB umstellen, damit es die Produktions-DB nicht löscht. `requirements.txt`: `google-generativeai>=0.3.1` durch das tatsächlich importierte `google-genai` ersetzen (sonst Import-Fehler bei frischer Installation) und ungenutztes `pdfplumber` entfernen. Das zentrale `config.py` nur einführen, wenn mindestens zwei Backend-Dateien Env-Vars lesen — sonst die Lesung in `backend/main.py:33-42` an Ort und Stelle korrigieren.
 - Patterns to follow: isolierte Temp-DB in `test_e2e_live.py` als Vorbild für `test_integration.py`.
 - Test scenarios:
   - `test_integration.py` läuft gegen eine Temp-DB; `backend/jobradar.db` bleibt unberührt.
   - CORS lehnt eine nicht freigegebene Origin ab und erlaubt die konfigurierten.
   - Eine frische `pip install -r requirements.txt`-Umgebung startet ohne Import-Fehler (`google-genai` vorhanden).
-  - Test expectation für `.gitignore`/Key-Rotation: none — Betriebs-/Konfigurationsschritt, per Review/Checkliste verifiziert (Key nicht mehr in `.env` bzw. rotiert vor Deploy).
+  - Test expectation für `.gitignore`: none, Konfigurationsschritt, per Review verifiziert.
 - Verification: `git status` zeigt `.env` nicht mehr; Integrationstest fasst die Prod-DB nicht an; CORS-Verhalten korrekt.
 
 ---
