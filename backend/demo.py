@@ -14,7 +14,6 @@ from pathlib import Path
 PORT = 8010
 DEMO_DB = Path(__file__).resolve().parent.parent / "data" / "demo.db"
 os.environ["JOBRADAR_DB_PATH"] = str(DEMO_DB)  # vor dem database-Import
-os.environ["AUTOPILOT_ENABLED"] = "0"
 
 # Nur für diese lokale Demo, kein echtes Konto
 EMAIL, PASSWORT = "demo@example.com", "demo-lokal"

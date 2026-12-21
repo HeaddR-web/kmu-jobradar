@@ -71,28 +71,28 @@
                     <label>Arbeitsmodell</label>
                     <div class="radio-cards">
                         <label class="radio-card active">
-                            <input type="radio" name="work_model" value="remote" onchange="toggleLocationFields(this)" checked>
+                            <input type="radio" name="work_model" value="remote" onchange="selectWorkModel(this)" checked>
                             <i data-lucide="home"></i>
                             <span>100% Remote</span>
                         </label>
                         <label class="radio-card">
-                            <input type="radio" name="work_model" value="hybrid" onchange="toggleLocationFields(this)">
+                            <input type="radio" name="work_model" value="hybrid" onchange="selectWorkModel(this)">
                             <i data-lucide="briefcase"></i>
                             <span>Hybrid</span>
                         </label>
                         <label class="radio-card">
-                            <input type="radio" name="work_model" value="onsite" onchange="toggleLocationFields(this)">
+                            <input type="radio" name="work_model" value="onsite" onchange="selectWorkModel(this)">
                             <i data-lucide="building-2"></i>
                             <span>Vor Ort</span>
                         </label>
                     </div>
                 </div>
 
-                <!-- Ort & Umkreis (Wird dynamisch ein-/ausgeblendet) -->
-                <div id="location-fields" class="form-row hidden">
+                <!-- Ort & Umkreis (auch bei Remote: Ausgangspunkt der Suche) -->
+                <div class="form-row">
                     <div class="form-group col-6">
                         <label for="city">Ort / Postleitzahl</label>
-                        <input type="text" id="city" placeholder="z. B. Düsseldorf" value="Düsseldorf">
+                        <input type="text" id="city" placeholder="z. B. Düsseldorf" required>
                     </div>
                     <div class="form-group col-6">
                         <label for="radius">Umkreis: <span id="radius-val">25</span> km</label>

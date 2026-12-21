@@ -1,7 +1,7 @@
-"""Echter End-to-End-Lauf der gesamten Pipeline OHNE Mocks (echtes OSM/Crawl/Portale/Gemini).
+"""Echter End-to-End-Lauf der gesamten Pipeline OHNE Mocks (echtes OSM/Crawl/Bundesagentur).
 
-OPT-IN: Läuft nur mit Umgebungsvariable JOBRADAR_E2E=1, da er echtes Netzwerk und
-API-Keys (GEMINI/ADZUNA in .env) braucht und mehrere Minuten dauert.
+OPT-IN: Läuft nur mit Umgebungsvariable JOBRADAR_E2E=1, da er echtes Netzwerk
+braucht und mehrere Minuten dauert.
 
 Nutzt eine ISOLIERTE temporäre SQLite-DB — die Produktions-DB (jobradar.db) wird NICHT
 angefasst. Dieser Test hätte den dict-URL-Dedup-Crash (0 Jobs) gefangen, den die
@@ -17,16 +17,6 @@ import time
 from pathlib import Path
 
 
-def _load_dotenv():
-    env_path = Path(__file__).parent / ".env"
-    if env_path.exists():
-        for line in env_path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if "=" in line and not line.startswith("#"):
-                k, v = line.split("=", 1)
-                os.environ.setdefault(k, v.strip())
-
-
 async def run_e2e() -> int:
     import logging
     logging.disable(logging.WARNING)
@@ -36,7 +26,10 @@ async def run_e2e() -> int:
     tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
     tmp.close()
     database.DB_PATH = Path(tmp.name)
-    database.init_db()
+    os.environ["CREATOR_EMAIL"] = "creator@test.local"
+    os.environ["CREATOR_PASSWORD"] = "creator-pw-123"
+    from migrations import run_migrations
+    run_migrations()
 
     # Mock-Profil in der Temp-DB anlegen
     conn = database.get_db_connection()
@@ -46,8 +39,10 @@ async def run_e2e() -> int:
         "locations": ["Düsseldorf"],
         "radius_km": 5,
     }
-    conn.execute("INSERT INTO user_profile (full_text, parsed_json) VALUES (?, ?)",
-                 ("e2e", json.dumps(profile, ensure_ascii=False)))
+    user_id = conn.execute("INSERT INTO users (email, password_hash) VALUES (?, ?)",
+                           ("e2e@test.local", "unbenutzt")).lastrowid
+    conn.execute("INSERT INTO user_profile (full_text, parsed_json, user_id) VALUES (?, ?, ?)",
+                 ("e2e", json.dumps(profile, ensure_ascii=False), user_id))
     conn.commit()
     conn.close()
 
@@ -64,7 +59,7 @@ async def run_e2e() -> int:
     criteria = {"city": "Düsseldorf", "radius_km": 5, "industry": "IT", "profession": "Softwareentwickler"}
 
     t = time.time()
-    await tm._run_research_pipeline("e2e-task", criteria)
+    await tm._run_research_pipeline("e2e-task", criteria, user_id)
     dt = time.time() - t
 
     conn = database.get_db_connection()
@@ -97,6 +92,5 @@ if __name__ == "__main__":
     if os.environ.get("JOBRADAR_E2E") != "1":
         print("SKIP: Live-E2E-Test. Zum Ausführen: JOBRADAR_E2E=1 python test_e2e_live.py")
         raise SystemExit(0)
-    _load_dotenv()
     count = asyncio.run(run_e2e())
     print(f"\n[OK] E2E abgeschlossen ohne Crash — {count} Jobs gespeichert.")

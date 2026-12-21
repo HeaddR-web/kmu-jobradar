@@ -2,15 +2,14 @@
 U5-Tests: Quellen-Umbau (Aggregatoren raus, Herkunft setzen & anzeigen, lokal zuerst).
 
 Bespoke-Stil (wie test_quality.py): def test_*, [OK]/[FAIL], PASS/FAIL-Zähler,
-am Ende ``raise SystemExit(1 if FAIL else 0)``. KEIN Netzwerk — BA/Adzuna/Arbeitnow
-werden gemockt (monkeypatch der Client-Methoden / httpx).
+am Ende ``raise SystemExit(1 if FAIL else 0)``. KEIN Netzwerk — die Bundesagentur
+wird gemockt (monkeypatch der Client-Methoden / httpx).
 
 Ausführen:
   python test_sources.py
 """
 import asyncio
 import sqlite3
-import sys
 
 PASS = 0
 FAIL = 0
@@ -29,58 +28,39 @@ def fail(msg):
 
 
 # ============================================================
-# 1. fetch_portal_jobs fragt NUR noch die Bundesagentur ab
-#    (Adzuna/Arbeitnow werden nicht mehr aufgerufen) — AE1.
+# 1. fetch_portal_jobs fragt die Bundesagentur je Suchbegriff ab
+#    und liefert jede Stelle nur einmal.
 # ============================================================
-def test_only_bundesagentur_is_fetched():
-    print('\n--- fetch_portal_jobs: nur Bundesagentur, kein Adzuna/Arbeitnow ---')
+def test_bundesagentur_je_suchbegriff():
+    print('\n--- fetch_portal_jobs: Bundesagentur je Suchbegriff, ohne Dubletten ---')
     import job_portals
 
-    calls = {"ba": 0, "adzuna": 0, "arbeitnow": 0}
+    begriffe = []
 
     async def fake_ba(keyword, city, radius_km, max_results=100):
-        calls["ba"] += 1
+        begriffe.append(keyword)
         return [{
             "title": "BA Job", "company_name": "BA Firma", "raw_text": "...",
             "url": "https://www.arbeitsagentur.de/jobsuche/jobdetail/X1",
             "source": "bundesagentur", "job_city": city,
         }]
 
-    async def fake_adzuna(*a, **k):
-        calls["adzuna"] += 1
-        return [{"title": "Adzuna", "url": "https://adzuna.de/1", "source": "adzuna", "raw_text": ""}]
-
-    async def fake_arbeitnow(*a, **k):
-        calls["arbeitnow"] += 1
-        return [{"title": "Arbeitnow", "url": "https://arbeitnow.com/1", "source": "arbeitnow", "raw_text": ""}]
-
     orig_ba = job_portals.BundesagenturClient.search_jobs
-    orig_adz = job_portals.AdzunaClient.search_jobs
-    orig_arb = job_portals.ArbeitnowClient.search_jobs
     job_portals.BundesagenturClient.search_jobs = classmethod(lambda cls, *a, **k: fake_ba(*a, **k))
-    job_portals.AdzunaClient.search_jobs = classmethod(lambda cls, *a, **k: fake_adzuna(*a, **k))
-    job_portals.ArbeitnowClient.search_jobs = classmethod(lambda cls, *a, **k: fake_arbeitnow(*a, **k))
     try:
         result = asyncio.run(job_portals.fetch_portal_jobs(["entwickler", "developer"], "Berlin", 25))
     finally:
         job_portals.BundesagenturClient.search_jobs = orig_ba
-        job_portals.AdzunaClient.search_jobs = orig_adz
-        job_portals.ArbeitnowClient.search_jobs = orig_arb
 
-    if calls["ba"] >= 1:
-        ok(f'Bundesagentur wurde abgefragt ({calls["ba"]}x)')
+    if sorted(begriffe) == ["developer", "entwickler"]:
+        ok('Jeder Suchbegriff wird genau einmal abgefragt')
     else:
-        fail('Bundesagentur wurde NICHT abgefragt')
+        fail(f'Unerwartete Abfragen: {begriffe}')
 
-    if calls["adzuna"] == 0:
-        ok('Adzuna wurde NICHT abgefragt')
+    if len(result) == 1:
+        ok('Dieselbe Stelle aus zwei Abfragen erscheint nur einmal')
     else:
-        fail(f'Adzuna wurde {calls["adzuna"]}x abgefragt — sollte 0 sein (R4/AE1)')
-
-    if calls["arbeitnow"] == 0:
-        ok('Arbeitnow wurde NICHT abgefragt')
-    else:
-        fail(f'Arbeitnow wurde {calls["arbeitnow"]}x abgefragt — sollte 0 sein (R4/AE1)')
+        fail(f'{len(result)} Stellen statt 1')
 
     if all((j.get("source") == "bundesagentur") for j in result):
         ok('Alle gelieferten Jobs tragen source=bundesagentur')
@@ -100,18 +80,18 @@ def test_ba_aggregator_url_falls_back_to_ba_detail():
     # Mock-Antwort der BA-API: ein Job mit Stepstone-externeUrl, einer mit echter
     # Karriereseiten-externeUrl, einer ohne externeUrl.
     fake_response = {
-        "stellenangebote": [
-            {"refnr": "AGG1", "titel": "Aggregator Job", "arbeitgeber": "Foo GmbH",
-             "arbeitsort": {"ort": "Berlin", "plz": "10115"},
-             "externeUrl": "https://www.stepstone.de/stelle/12345"},
-            {"refnr": "DIR1", "titel": "Direkt Job", "arbeitgeber": "Bar AG",
-             "arbeitsort": {"ort": "Berlin", "plz": "10115"},
-             "externeUrl": "https://bar-ag.jobs.personio.de/job/999"},
-            {"refnr": "NOEXT", "titel": "Ohne ExterneUrl", "arbeitgeber": "Baz KG",
-             "arbeitsort": {"ort": "Berlin", "plz": "10115"}, "externeUrl": ""},
-            {"refnr": "PORTAL1", "titel": "Kleines Job-Portal", "arbeitgeber": "Qux GmbH",
-             "arbeitsort": {"ort": "Berlin", "plz": "10115"},
-             "externeUrl": "https://www.online-stellenmarkt.net/job-hrba/217031396/"},
+        "ergebnisliste": [
+            {"referenznummer": "AGG1", "stellenangebotsTitel": "Aggregator Job", "firma": "Foo GmbH",
+             "stellenlokationen": [{"adresse": {"ort": "Berlin", "plz": "10115"}}],
+             "externeURL": "https://www.stepstone.de/stelle/12345"},
+            {"referenznummer": "DIR1", "stellenangebotsTitel": "Direkt Job", "firma": "Bar AG",
+             "stellenlokationen": [{"adresse": {"ort": "Berlin", "plz": "10115"}}],
+             "externeURL": "https://bar-ag.jobs.personio.de/job/999"},
+            {"referenznummer": "NOEXT", "stellenangebotsTitel": "Ohne externen Link", "firma": "Baz KG",
+             "stellenlokationen": [{"adresse": {"ort": "Berlin", "plz": "10115"}}]},
+            {"referenznummer": "PORTAL1", "stellenangebotsTitel": "Kleines Job-Portal", "firma": "Qux GmbH",
+             "stellenlokationen": [{"adresse": {"ort": "Berlin", "plz": "10115"}}],
+             "externeURL": "https://www.online-stellenmarkt.net/job-hrba/217031396/"},
         ],
         "maxErgebnisse": 4,
     }
@@ -386,48 +366,6 @@ def test_api_jobs_normalizes_source():
         ok('source-Normalisierung deckt alle Fälle ab (kein Aggregator-Wert durchläuft)')
 
 
-# ============================================================
-# 6. Kein Telegram-Alert im Pipeline-Pfad (Flag stillgelegt).
-# ============================================================
-def test_telegram_alert_disabled():
-    print('\n--- Telegram-Alert ist im Mehrnutzer-Pfad stillgelegt ---')
-    import scheduler
-
-    if scheduler.TELEGRAM_ALERTS_ENABLED is False:
-        ok('TELEGRAM_ALERTS_ENABLED ist standardmäßig False')
-    else:
-        fail('TELEGRAM_ALERTS_ENABLED ist nicht False — Alerts würden feuern')
-
-    # Verhaltensnachweis: der gated Aufruf wird bei deaktiviertem Flag und Score>=80
-    # NICHT ausgelöst. Wir bilden die exakte Guard-Bedingung nach und prüfen, dass
-    # send_job_alert nie aufgerufen wird.
-    called = {"n": 0}
-
-    class _FakeTG:
-        @staticmethod
-        async def send_job_alert(*a, **k):
-            called["n"] += 1
-
-    fit_score = 92  # >= 80 → würde ohne Flag feuern
-    if scheduler.TELEGRAM_ALERTS_ENABLED and fit_score >= 80:
-        # toter Pfad bei Flag=False; nur zur Demonstration der Guard-Struktur
-        asyncio.run(_FakeTG.send_job_alert())
-
-    if called["n"] == 0:
-        ok('send_job_alert wird bei deaktiviertem Flag nicht aufgerufen')
-    else:
-        fail(f'send_job_alert wurde {called["n"]}x aufgerufen trotz Flag=False')
-
-    # Quelltext-Guard: beide Telegram-Aufrufe in scheduler.py hängen am Flag.
-    from pathlib import Path
-    src = Path(scheduler.__file__).read_text(encoding='utf-8')
-    guarded = src.count("TELEGRAM_ALERTS_ENABLED and evaluation.fit_score >= 80")
-    if guarded >= 2:
-        ok(f'Beide Pipeline-Telegram-Aufrufe sind hinter dem Flag gegated ({guarded})')
-    else:
-        fail(f'Erwartet >=2 gegatete Telegram-Aufrufe, gefunden {guarded}')
-
-
 def test_berufsfeld_mapping():
     print('\n--- Beruf -> Berufsfeld-Mapping (berufsfeld-first) ---')
     from berufsfeld_map import map_profession_to_berufsfelder as m
@@ -515,10 +453,11 @@ def test_location_query_no_was_no_zeitarbeit():
         async def get(self, url, params=None, headers=None):
             captured.append(params)
             if params.get('page', 1) == 1:
-                return _Resp({'stellenangebote': [
-                    {'titel': 'IT Consultant', 'refnr': 'R1', 'arbeitgeber': 'KMS Zeitarbeit GmbH',
-                     'arbeitsort': {'ort': 'Ingolstadt'}}], 'maxErgebnisse': 1})
-            return _Resp({'stellenangebote': []})
+                return _Resp({'ergebnisliste': [
+                    {'stellenangebotsTitel': 'IT Consultant', 'referenznummer': 'R1',
+                     'firma': 'KMS Zeitarbeit GmbH',
+                     'stellenlokationen': [{'adresse': {'ort': 'Ingolstadt'}}]}], 'maxErgebnisse': 1})
+            return _Resp({'maxErgebnisse': 0})
 
     orig = job_portals.httpx.AsyncClient
     job_portals.httpx.AsyncClient = _Client
@@ -545,6 +484,135 @@ def test_location_query_no_was_no_zeitarbeit():
         ok('Vermittler-Job ist im Output vorhanden (nicht weggefiltert)')
     else:
         fail(f'Vermittler-Job fehlt im Output: {jobs}')
+
+
+class _BaDienst:
+    """Ersatz für die Bundesagentur: ``antwort(params)`` liefert (Status, Inhalt)."""
+
+    def __init__(self, antwort):
+        self.antwort = antwort
+        self.anfragen = []
+        self.seiten = []
+
+    def abfragen(self, coroutine_factory):
+        """Liefert die Treffer, bei einem Fehler die Ausnahme."""
+        import httpx
+        import job_portals
+
+        def bearbeiten(request):
+            params = dict(request.url.params)
+            self.anfragen.append(params)
+            self.seiten.append(int(params["page"]))
+            status, inhalt = self.antwort(params)
+            return httpx.Response(status, json=inhalt)
+
+        original = httpx.AsyncClient
+        job_portals.httpx.AsyncClient = lambda **kw: original(transport=httpx.MockTransport(bearbeiten), **kw)
+        try:
+            return asyncio.run(coroutine_factory(job_portals))
+        except Exception as e:
+            return e
+        finally:
+            job_portals.httpx.AsyncClient = original
+
+
+def _ba_seite(params, gesamt):
+    start, groesse = (int(params["page"]) - 1) * int(params["size"]), int(params["size"])
+    return 200, {"maxErgebnisse": gesamt, "ergebnisliste": [
+        {"referenznummer": f"N{i}", "stellenangebotsTitel": f"Stelle {i}", "firma": "Muster GmbH"}
+        for i in range(start, min(start + groesse, gesamt))]}
+
+
+def test_ba_felder():
+    print('\n--- Bundesagentur: Felder der Antwort ---')
+    # Gekürzter Eintrag, wie ihn die Schnittstelle liefert (Firma und Nummer erfunden).
+    eintrag = {
+        "stellenangebotsTitel": "Python Entwickler (m/w/d)", "firma": "Muster GmbH",
+        "referenznummer": "10000-1/2-S", "hauptberuf": "Softwareentwickler/in",
+        "arbeitszeitVollzeit": True, "arbeitszeitTeilzeitVormittag": True, "arbeitszeitTeilzeitAbend": False,
+        "vertragsdauer": "UNBEFRISTET", "eintrittszeitraum": {"von": "2027-01-01"},
+        "stellenlokationen": [{"adresse": {"plz": "70173", "ort": "Stuttgart", "region": "BADEN_WUERTTEMBERG",
+                                           "land": "DEUTSCHLAND"}}],
+        "veroeffentlichungszeitraum": {"von": "2024-06-14"}, "datumErsteVeroeffentlichung": "2024-06-14",
+        "aenderungsdatum": "2026-12-17T17:25:31.115",
+    }
+    dienst = _BaDienst(lambda p: (200, {"maxErgebnisse": 2, "ergebnisliste": [
+        eintrag, {"referenznummer": "leer", "vertragsdauer": "KEINE_ANGABE", "stellenlokationen": []}]}))
+    treffer = dienst.abfragen(lambda m: m.BundesagenturClient.search_jobs("Python", "Stuttgart", 25))
+    if not isinstance(treffer, list) or len(treffer) != 2:
+        fail(f'zwei Einträge erwartet: {treffer!r}')
+        return
+    voll, leer = treffer
+    erwartet = {"title": "Python Entwickler (m/w/d)", "company_name": "Muster GmbH", "job_city": "Stuttgart",
+                "job_plz": "70173", "url": "https://www.arbeitsagentur.de/jobsuche/jobdetail/10000-1%2F2-S"}
+    dienst.abfragen(lambda m: m.BundesagenturClient.search_jobs_by_location("Stuttgart", 25))
+    if len(dienst.anfragen) == 2 and all(a.get("angebotsart") == "1" for a in dienst.anfragen):
+        ok('beide Abfragen fordern nur Arbeitsstellen an, keine Ausbildung')
+    else:
+        fail(f'angebotsart fehlt: {dienst.anfragen}')
+    falsch = {k: voll.get(k) for k, v in erwartet.items() if voll.get(k) != v}
+    ok('Titel, Firma, Ort und Link übernommen') if not falsch else fail(f'falsch übernommen: {falsch}')
+    zeilen = ["Berufsbezeichnung: Softwareentwickler/in", "Ort: Stuttgart, 70173, Baden-Württemberg",
+              "Arbeitszeit: Vollzeit, Teilzeit", "Vertrag: unbefristet", "Eintrittsdatum: 2027-01-01"]
+    fehlt = [z for z in zeilen if z not in voll["raw_text"].split("\n")]
+    ok('Eckdaten stehen im Text für die Bewertung') if not fehlt else fail(f'fehlt: {fehlt} in {voll["raw_text"]!r}')
+    # Lange laufende Anzeigen werden aufgefrischt. Zählte der erste Tag, wären sie sofort abgelaufen.
+    if voll["expires_at"].startswith("2027-02-15"):
+        ok('Ablauf zählt ab der letzten Änderung')
+    else:
+        fail(f'Ablauf falsch: {voll["expires_at"]}')
+    if leer["job_city"] == "" and leer["company_name"] == "Unbekannt" and "Vertrag" not in leer["raw_text"]:
+        ok('fehlende Angaben sind kein Fehler')
+    else:
+        fail(f'lückenhafter Eintrag: {leer}')
+
+
+def test_ba_seiten_und_ausfall():
+    print('\n--- Bundesagentur: Blättern und Ausfall ---')
+
+    def anzahl(ergebnis):
+        return len({t["url"] for t in ergebnis}) if isinstance(ergebnis, list) else repr(ergebnis)
+
+    def suche(modul):
+        return modul.BundesagenturClient.search_jobs_by_location("Berlin", 25, max_results=250)
+
+    dienst = _BaDienst(lambda p: _ba_seite(p, 230))
+    treffer = dienst.abfragen(suche)
+    if anzahl(treffer) == 230 and dienst.seiten == [1, 2, 3]:
+        ok('blättert bis zum Ende')
+    else:
+        fail(f'{anzahl(treffer)} Treffer, Seiten {dienst.seiten}')
+    dienst = _BaDienst(lambda p: _ba_seite(p, 900))
+    treffer = dienst.abfragen(suche)
+    if anzahl(treffer) == 250 and dienst.seiten == [1, 2, 3]:
+        ok('hört bei der Obergrenze auf')
+    else:
+        fail(f'{anzahl(treffer)} Treffer, Seiten {dienst.seiten}')
+
+    treffer = _BaDienst(lambda p: _ba_seite(p, 230) if p["page"] == "1" else (500, {})).abfragen(suche)
+    ok('spätere Seite kaputt: erste Treffer bleiben') if anzahl(treffer) == 100 else fail(repr(treffer))
+
+    treffer = _BaDienst(lambda p: (200, {"maxErgebnisse": 0})).abfragen(suche)
+    ok('kein Treffer ist kein Fehler') if treffer == [] else fail(repr(treffer))
+
+    # Ein Ausfall darf nicht wie "nichts gefunden" aussehen, sonst merkt es niemand.
+    ausfaelle = {
+        "gesperrt (403)": lambda p: (403, {}),
+        "neues Antwortformat": lambda p: (200, {"maxErgebnisse": 5, "stellen": [{"titel": "x"}]}),
+    }
+    wege = {
+        "Berufsfelder": lambda m: m.fetch_local_inventory(["Informatik", "Elektrotechnik"], "Berlin", 25),
+        "Suchbegriffe": lambda m: m.fetch_portal_jobs(["Python", "Java"], "Berlin", 25),
+    }
+    for grund, antwort in ausfaelle.items():
+        for weg, abfrage in wege.items():
+            ergebnis = _BaDienst(antwort).abfragen(abfrage)
+            (ok if type(ergebnis).__name__ == "PortalUnavailable" else fail)(f'{weg}, {grund}: {ergebnis!r}')
+
+    def ein_feld_kaputt(p):
+        return (500, {}) if "Elektrotechnik" in p.get("berufsfeld", "") else _ba_seite(p, 3)
+    treffer = _BaDienst(ein_feld_kaputt).abfragen(wege["Berufsfelder"])
+    ok('ein Feld kaputt: das andere zählt') if anzahl(treffer) == 3 else fail(repr(treffer))
 
 
 def test_role_family_demotion():
@@ -601,16 +669,17 @@ def main():
     print('  JOBRADAR U5 QUELLEN-TESTS (kein Netzwerk)')
     print('=' * 60)
 
-    test_only_bundesagentur_is_fetched()
+    test_bundesagentur_je_suchbegriff()
     test_ba_aggregator_url_falls_back_to_ba_detail()
     test_direct_url_upgrade()
     test_career_page_source_persisted()
     test_database_has_source_column()
     test_career_page_first_ordering()
     test_api_jobs_normalizes_source()
-    test_telegram_alert_disabled()
     test_berufsfeld_mapping()
     test_location_query_no_was_no_zeitarbeit()
+    test_ba_felder()
+    test_ba_seiten_und_ausfall()
     test_staffing_detection()
     test_role_family_demotion()
     test_career_enrich_capped()

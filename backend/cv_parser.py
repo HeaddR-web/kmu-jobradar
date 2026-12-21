@@ -46,7 +46,7 @@ class CVParser:
         return UserProfileSchema(
             skills=skills,
             target_roles=roles,
-            locations=parse_locations(city) if city else ["Remote"],
+            locations=parse_locations(city),
             radius_km=radius_km,
             languages=["Deutsch", "Englisch"],
             experience_summary=summary

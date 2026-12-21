@@ -4,7 +4,6 @@
 import asyncio
 import json
 import os
-import shutil
 import warnings
 from pathlib import Path
 from typing import List, Optional
@@ -16,8 +15,6 @@ warnings.filterwarnings("ignore")
 # ==========================================================================
 from fastapi import (
     FastAPI,
-    UploadFile,
-    File,
     Form,
     WebSocket,
     WebSocketDisconnect,
@@ -51,6 +48,7 @@ from migrations import run_migrations
 from cv_parser import CVParser
 from scheduler import task_manager
 from matching_engine import parse_locations, is_staffing_agency
+from search_location import SearchLocationError, locate_search_cities
 from url_safety import is_safe_http_url
 import auth
 
@@ -68,17 +66,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[Startup Cleanup Error] {e}")
 
-    # Autopilot ist single-profile und würde unter dem Mehrnutzer-Schema falsch
-    # laufen (globaler Scan/DELETE). Bis zum Radar-Folge-Plan standardmäßig aus.
-    if os.environ.get("AUTOPILOT_ENABLED", "").lower() in ("1", "true", "yes"):
-        try:
-            from scheduler import task_manager
-            task_manager.start_autopilot()
-        except Exception as e:
-            print(f"[Startup Autopilot Error] {e}")
-    else:
-        print("[Startup] Autopilot deaktiviert (AUTOPILOT_ENABLED nicht gesetzt).")
-
     yield  # Server läuft
 
     # --- SHUTDOWN ---
@@ -88,7 +75,17 @@ app = FastAPI(title="JobRadar Deep-Research API", version="1.0", lifespan=lifesp
 
 # Mount das statische Frontend-Verzeichnis (wird direkt mitserviert)
 FRONTEND_DIR = Path(__file__).parent.parent / "frontend"
-app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+# Der Browser soll bei jedem Laden nachfragen, sonst läuft nach einem Update die alte app.js weiter.
+# Unveränderte Dateien beantwortet der Server mit 304, geladen wird also nur Neues.
+NO_CACHE = {"Cache-Control": "no-cache"}
+
+class FrontendFiles(StaticFiles):
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(NO_CACHE)
+        return response
+
+app.mount("/static", FrontendFiles(directory=str(FRONTEND_DIR)), name="static")
 
 # CORS: Für einen geteilten Mehrnutzer-Server ist `allow_origins=["*"]` zusammen mit
 # `allow_credentials=True` ungültig (der Browser ignoriert die Credentials) und unsicher.
@@ -105,7 +102,7 @@ app.add_middleware(
 @app.get("/")
 def read_root():
     """Serviert das Einstiegs-HTML für das Frontend."""
-    return FileResponse(FRONTEND_DIR / "index.html")
+    return FileResponse(FRONTEND_DIR / "index.html", headers=NO_CACHE)
 
 # --- AUTH-ENDPUNKTE (U2) ---
 
@@ -300,7 +297,7 @@ async def clarify_profession(q: str):
 
 @app.post("/api/onboarding")
 async def onboarding(
-    city: str = Form(...),
+    city: str = Form(""),
     radius_km: int = Form(...),
     industry: str = Form(...),
     profession: str = Form(...),
@@ -313,6 +310,13 @@ async def onboarding(
     Speichert die Onboarding-Kriterien des Users und stößt
     die asynchrone Deep-Research Suche im Hintergrund an.
     """
+    # Erst den Ort prüfen: ohne brauchbaren Ort bleibt das Profil unverändert und kein Lauf startet.
+    try:
+        locations, missing_locations = await locate_search_cities(city)
+    except SearchLocationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    city_names = [loc.name for loc in locations]
+
     # 1. Onboarding-Profil in DB anlegen oder updaten (nur für diesen Nutzer, U3)
     with get_db() as conn:
         cursor = conn.cursor()
@@ -323,8 +327,6 @@ async def onboarding(
         )
         row = cursor.fetchone()
         
-        # Sensibler Default-Ort für leere Eingaben
-        city_anchor = city if (city and city.strip() != "") else "Düsseldorf"
         radius_val = radius_km if radius_km > 0 else 50
         
         parsed_skills = []
@@ -341,7 +343,7 @@ async def onboarding(
             except Exception:
                 profile_data = {}
                 
-            profile_data["locations"] = parse_locations(city_anchor)
+            profile_data["locations"] = city_names
             profile_data["radius_km"] = radius_val
             profile_data["industry"] = industry
             profile_data["profession"] = profession
@@ -359,7 +361,7 @@ async def onboarding(
         else:
             # Neues abgeleitetes Profil erstellen
             direction = profession if profession.strip() else industry
-            derived_profile = CVParser.generate_derived_profile(direction, city_anchor, radius_val)
+            derived_profile = CVParser.generate_derived_profile(direction, ", ".join(city_names), radius_val)
             
             profile_dict = derived_profile.dict()
             profile_dict["name"] = "Kandidat"
@@ -378,6 +380,8 @@ async def onboarding(
 
     criteria = {
         "city": city,
+        "locations": locations,
+        "missing_locations": missing_locations,
         "radius_km": radius_km,
         "industry": industry,
         "profession": profession,
@@ -754,7 +758,7 @@ async def recalculate_fit(
         else:
             # Erstelle ein neues abgeleitetes Profil
             from cv_parser import CVParser
-            derived = CVParser.generate_derived_profile(target_role, "Düsseldorf", 25)
+            derived = CVParser.generate_derived_profile(target_role, "", 25)
             cursor.execute("INSERT INTO user_profile (user_id, full_text, parsed_json) VALUES (?, ?, ?)", (user_id, f"Generiertes Profil für Fokus {target_role}", json.dumps(derived.dict(), ensure_ascii=False)))
 
         # Holen des aktualisierten Profils
@@ -784,7 +788,6 @@ async def _run_system_health_check() -> dict:
     status = {
         "gemini_api": {"ok": False, "mode": "regelbasiert", "message": ""},
         "overpass": {"ok": False, "message": ""},
-        "telegram": {"ok": False, "message": ""},
         "overall_ok": False
     }
 
@@ -827,23 +830,9 @@ async def _run_system_health_check() -> dict:
     else:
         status["overpass"] = {
             "ok": False,
-            "message": "⚠️ Alle Overpass-Server (OpenStreetMap) sind aktuell nicht erreichbar. Das Finden neuer Firmen ist eingeschränkt — es werden stattdessen gecachte Firmen aus der letzten Suche genutzt. Bitte Internetverbindung prüfen."
+            "message": "⚠️ Alle Overpass-Server (OpenStreetMap) sind aktuell nicht erreichbar. Das Finden neuer Firmen ist eingeschränkt — stattdessen springen passende Firmen aus früheren Suchen ein. Bitte Internetverbindung prüfen."
         }
         print("[System-Check] ⚠️  Alle Overpass-Server nicht erreichbar! Fallback auf DB-Cache aktiv.")
-
-    # --- 3. TELEGRAM CHECK ---
-    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    if tg_token and tg_chat:
-        status["telegram"] = {
-            "ok": True,
-            "message": "✅ Telegram-Bot konfiguriert. Push-Alerts bei Matches ≥ 80% aktiv."
-        }
-    else:
-        status["telegram"] = {
-            "ok": False,
-            "message": "ℹ️ Telegram-Bot nicht konfiguriert (optional). Für Push-Benachrichtigungen TELEGRAM_BOT_TOKEN und TELEGRAM_CHAT_ID in backend/.env eintragen."
-        }
 
     # Overall OK nur wenn mindestens Overpass oder DB-Cache vorhanden ist
     status["overall_ok"] = True  # App läuft immer, nur mit unterschiedlicher Qualität
@@ -853,7 +842,7 @@ async def _run_system_health_check() -> dict:
 @app.get("/api/system-status")
 async def get_system_status(force_refresh: bool = False):
     """
-    Gibt den aktuellen Systemstatus zurück: Bewertungsmodus, Overpass-Server, Telegram.
+    Gibt den aktuellen Systemstatus zurück: Bewertungsmodus, Overpass-Server.
     Wird vom Frontend beim Start abgerufen um dem User sofort klare Hinweise zu geben.
     Ergebnis wird gecacht — force_refresh=true erzwingt eine neue Prüfung.
     """

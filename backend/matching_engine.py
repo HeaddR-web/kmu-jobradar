@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 # Bekannte Aggregator-/Pay-to-play-Portale (R4/AE1): als Quelle ausgeschlossen.
 # Diese Hosts werden im Dedup abgewertet UND vom BundesagenturClient genutzt, um
-# BA-Jobs zu erkennen, deren ``externeUrl`` auf einen Aggregator zeigt (dann wird
+# BA-Jobs zu erkennen, deren ``externeURL`` auf einen Aggregator zeigt (dann wird
 # auf die arbeitsagentur.de-Detailseite zurückgefallen). ``arbeitsagentur.de``
 # gehört BEWUSST nicht hierher — es ist das BA-Fallback-Ziel, kein Aggregator.
 AGGREGATOR_HOSTS = (
@@ -45,8 +45,8 @@ def is_aggregator_url(url: str) -> bool:
     return any(h in host for h in AGGREGATOR_HOSTS)
 
 
-# Vertrauenswürdige, direkte Arbeitgeber-/ATS-Hosts: NUR diese ``externeUrl``-Links
-# werden dem Nutzer direkt gezeigt. Hintergrund: BA-``externeUrl`` zeigt häufig auf
+# Vertrauenswürdige, direkte Arbeitgeber-/ATS-Hosts: NUR diese ``externeURL``-Links
+# werden dem Nutzer direkt gezeigt. Hintergrund: BA-``externeURL`` zeigt häufig auf
 # kleine, volatile Job-Portale (z.B. online-stellenmarkt.net), die 404en oder
 # umziehen — ein hoch gerankter Job mit totem Link darf nicht passieren. Eine
 # ALLOWLIST scheitert sicher: ist ein Host unbekannt, fällt der Link auf die stabile
@@ -66,7 +66,7 @@ TRUSTED_ATS_HOSTS = (
 def is_trusted_ats_url(url: str) -> bool:
     """True, wenn ``url`` auf einen bekannten, direkten Arbeitgeber-/ATS-Host zeigt.
 
-    Nur dann wird die ``externeUrl`` eines BA-Treffers direkt verlinkt; sonst wird
+    Nur dann wird die ``externeURL`` eines BA-Treffers direkt verlinkt; sonst wird
     auf die verlässliche arbeitsagentur.de-Detailseite zurückgefallen (siehe
     ``BundesagenturClient._parse_stellenangebot``). Allowlist statt Blocklist, damit
     unbekannte/volatile Job-Portale per Default NICHT verlinkt werden (fail-safe)."""
@@ -78,7 +78,7 @@ def is_trusted_ats_url(url: str) -> bool:
         return False
     # Exakter bzw. Suffix-Host-Match (KEIN Substring-Containment): sonst gälte ein
     # gefälschter Host wie ``teamtailor.com.evil.example`` als vertrauenswürdig und ein
-    # bösartiger BA-``externeUrl`` würde direkt ausgeliefert statt auf arbeitsagentur.de
+    # bösartiger BA-``externeURL`` würde direkt ausgeliefert statt auf arbeitsagentur.de
     # zurückzufallen.
     host = host.split("@")[-1].split(":")[0]  # Userinfo/Port abschneiden
     return any(host == h or host.endswith("." + h) for h in TRUSTED_ATS_HOSTS)
@@ -378,7 +378,7 @@ class MatchingEngine:
             url_deduped.append(job)
 
         # Stufe 2: Hard-Dedup — LinkedIn-Muster: Gleiche Firma + gleicher Titel = immer Duplikat.
-        # Wichtig: Portal-Jobs (BA/Adzuna) teilen sich eine company_id ("Job-Portale").
+        # Wichtig: Portal-Jobs (Bundesagentur) teilen sich eine company_id ("Job-Portale").
         # Deshalb: wenn company_name vorhanden → als Key nutzen, nicht company_id.
         # Crawled-Jobs haben keine company_name → nutzen company_id (eindeutig pro Firma).
         def _norm_company(c: str) -> str:

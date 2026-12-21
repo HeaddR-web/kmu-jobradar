@@ -416,6 +416,10 @@ function renderSearchReport(ok, message, stats) {
     } else {
         msg = message || "Suche abgeschlossen.";
     }
+    if (stats.portals_failed) {
+        msg = "Die Bundesagentur war nicht erreichbar, es fehlen also Stellen. Bitte später noch einmal suchen."
+            + (total > 0 ? ` Bisher ${total} Treffer im Dashboard.` : "");
+    }
     if (hint) hint.innerText = msg;
 
     box.style.display = "block";
@@ -718,12 +722,11 @@ function switchTab(tabId) {
 }
 
 /**
- * Handles work model radio button toggling, updating the active visual state
- * and showing/hiding location-specific input fields.
+ * Marks the chosen work model card as active.
  * @param {HTMLInputElement} radio - The radio input element that was changed.
  * @returns {void}
  */
-function toggleLocationFields(radio) {
+function selectWorkModel(radio) {
     // Entferne active-Klasse von allen Radio-Cards
     document.querySelectorAll(".radio-card").forEach(card => {
         card.classList.remove("active");
@@ -731,15 +734,6 @@ function toggleLocationFields(radio) {
     // Füge active-Klasse zur aktuell ausgewählten Radio-Card hinzu
     const parentCard = radio.closest(".radio-card");
     if (parentCard) parentCard.classList.add("active");
-
-    const locFields = document.getElementById("location-fields");
-    if (locFields) {
-        if (radio.value === "remote") {
-            locFields.classList.add("hidden");
-        } else {
-            locFields.classList.remove("hidden");
-        }
-    }
 }
 
 // --- SKILLS TAG INPUT MANAGER ---
@@ -844,6 +838,19 @@ function renderProfileSkills() {
 
 // --- ONBOARDING FORM SUBMISSION & WEBSOCKET PROGRESS ---
 
+// Gibt es gespeicherte Stellen? Eine leere Liste in der Ansicht heißt nicht, dass keine da sind:
+// ein Filter kann alle ausblenden. Im Zweifel ja, dann wird vor dem Löschen gefragt.
+async function hasSavedJobs() {
+    if (Array.isArray(state.jobs) && state.jobs.length > 0) return true;
+    try {
+        const response = await apiFetch(`${API_BASE}/api/jobs?min_score=0&limit=1`);
+        if (!response.ok) return true;
+        return (await response.json()).length > 0;
+    } catch (e) {
+        return true;
+    }
+}
+
 /**
  * Handles the onboarding form submission: collects form data, opens a WebSocket
  * connection for real-time progress updates, and triggers the deep-research pipeline.
@@ -864,8 +871,15 @@ async function handleOnboarding(event) {
 
     const industry = industryInput ? industryInput.value : "IT";
     const profession = professionInput ? professionInput.value.trim() : "";
-    const city = workModel === "remote" ? "" : (cityInput ? cityInput.value : "");
-    const radius = workModel === "remote" ? 0 : (radiusInput ? radiusInput.value : 0);
+    const city = cityInput ? cityInput.value.trim() : "";
+    const radius = radiusInput ? radiusInput.value : 25;
+
+    // Auch die Remote-Suche braucht einen Ausgangspunkt für Firmen und Stellen.
+    if (!city) {
+        showToast("Bitte gib einen Ort an, von dem aus gesucht werden soll.", "error");
+        if (cityInput) cityInput.focus();
+        return;
+    }
 
     // 0. PRÜFUNG AUF MEHRDEUTIGKEIT DES BERUFS VOR DEM ABSENDEN
     if (profession && !state.clarificationBypassed) {
@@ -905,10 +919,8 @@ async function handleOnboarding(event) {
 
     // Falls bereits Ergebnisse existieren: fragen, ob die alte Suche gelöscht wird.
     // (Löschen = übersichtlicher/weniger Speicher; Behalten = mehrere Suchen vergleichen.)
-    // WICHTIG: kein blockierender Fetch hier — state.jobs ist beim Laden bereits befüllt,
-    // sonst würde die sofortige Navigation ins Dashboard verzögert.
     let clearPrevious = true;
-    if (Array.isArray(state.jobs) && state.jobs.length > 0) {
+    if (await hasSavedJobs()) {
         clearPrevious = confirm(
             "Du hast bereits Suchergebnisse.\n\n" +
             "• OK = vorherige Ergebnisse löschen (übersichtlicher, spart Platz)\n" +
@@ -922,8 +934,8 @@ async function handleOnboarding(event) {
     // Such-Eckdaten für den Abschluss-Report festhalten (Begriff + Umkreis).
     state.searchReportMeta = {
         term: profession || industry || "",
-        where: workModel === "remote" ? "Remote" : (city || ""),
-        radius: workModel === "remote" ? 0 : Number(radius) || 0,
+        where: city,
+        radius: Number(radius) || 0,
         startedAt: Date.now(),
     };
     // Alten Report ausblenden, solange der neue Lauf läuft.
@@ -992,11 +1004,15 @@ async function handleOnboarding(event) {
         startAPIPipeline();
     };
 
+    // Startet den Suchlauf genau einmal, egal ob Verbindung, Zeitablauf oder Fehler zuerst kommt.
+    let searchStarted = false;
+
     async function startAPIPipeline() {
-        if (wsConnected) return; // Bereits über onopen gestartet
-        
+        if (searchStarted) return;
+        searchStarted = true;
+
         const formData = new FormData();
-        formData.append("city", city || "Remote");
+        formData.append("city", city);
         formData.append("radius_km", radius);
         formData.append("industry", industry);
         formData.append("profession", profession);
@@ -1010,41 +1026,42 @@ async function handleOnboarding(event) {
                 body: formData
             });
             const data = await response.json();
+            if (!response.ok) {
+                failSearch(typeof data.detail === "string" ? data.detail : "Die Suche konnte nicht gestartet werden.");
+                return;
+            }
             // task_id aus der RESPONSE pinnen, BEVOR Events verarbeitet werden (rel-1).
             // updateProgress verwirft jedes Event mit abweichender task_id.
             state.activeTaskId = data.task_id;
         } catch (e) {
-            appendLog(`Kritischer API-Verbindungsfehler: ${e.message}. Läuft der Backend-Server auf Port 8000?`, "error");
+            failSearch(`Server nicht erreichbar: ${e.message}`);
         }
     }
 
-    ws.onopen = async () => {
-        console.log("[WebSocket] Verbindung hergestellt. Starte API Onboarding...");
+    ws.onopen = () => {
         wsConnected = true;
         clearTimeout(connectionTimeout);
-        
-        const formData = new FormData();
-        formData.append("city", city || "Remote");
-        formData.append("radius_km", radius);
-        formData.append("industry", industry);
-        formData.append("profession", profession);
-        formData.append("work_model", workModel);
-        formData.append("skills", JSON.stringify(state.onboardingSkills));
-        formData.append("clear_previous", clearPrevious);
-
-        try {
-            const response = await apiFetch(`${API_BASE}/api/onboarding`, {
-                method: "POST",
-                body: formData
-            });
-            const data = await response.json();
-            // task_id aus der RESPONSE pinnen, BEVOR Events verarbeitet werden (rel-1).
-            // updateProgress verwirft jedes Event mit abweichender task_id.
-            state.activeTaskId = data.task_id;
-        } catch (e) {
-            appendLog(`Kritischer API-Verbindungsfehler: ${e.message}`, "error");
-        }
+        startAPIPipeline();
     };
+}
+
+/**
+ * Beendet eine gescheiterte Suche in der Oberfläche: Grund anzeigen und den
+ * gespeicherten Bestand wieder laden (er wurde beim Start nur ausgeblendet).
+ * @param {string} message - Grund, der angezeigt wird.
+ * @param {Object} [stats] - Trichter-Zahlen, falls der Lauf schon welche hatte.
+ * @returns {Promise<void>}
+ */
+async function failSearch(message, stats) {
+    const text = message || "Bei der Suche ist ein Fehler aufgetreten.";
+    state.searchRunning = false;
+    state.activeTaskId = null;
+    appendLog(text, "error");
+    setBgSearchDone(false, text);
+    notifyUser("JobRadar – Suche fehlgeschlagen", text, "error");
+    renderSearchReport(false, text, stats);
+    await fetchJobs();
+    switchTab(state.activeTab || TABS.DASHBOARD);
 }
 
 /**
@@ -1108,12 +1125,12 @@ function updateProgress(data) {
         updateBgSearchBanner(data.progress, data.message);
     }
 
-    // Log in Terminal ausgeben
-    let logType = "info";
-    if (data.step === "completed") logType = "success";
-    if (data.step === "failed") logType = "error";
+    if (data.step === "failed") {
+        failSearch(data.message, data.stats);
+        return;
+    }
 
-    appendLog(data.message, logType);
+    appendLog(data.message, data.step === "completed" ? "success" : "info");
 
     // Zwischen-Qualitätswarnung als dezenter Hinweis
     if (data.step === "quality_warning") {
@@ -1133,12 +1150,6 @@ function updateProgress(data) {
             // Aktuell sichtbaren Tab neu rendern, damit die Ergebnisse erscheinen
             switchTab(state.activeTab || TABS.DASHBOARD);
         }, 800);
-        state.activeTaskId = null;
-    } else if (data.step === "failed") {
-        state.searchRunning = false;
-        setBgSearchDone(false, data.message);
-        notifyUser("JobRadar – Suche fehlgeschlagen", data.message || "Bei der Suche ist ein Fehler aufgetreten.", "error");
-        renderSearchReport(false, data.message, data.stats);
         state.activeTaskId = null;
     }
 }
@@ -1990,15 +2001,8 @@ function resetApp() {
     }
     
     // Radio-Card Aktiv-Klassen auf Standard (Remote) zurücksetzen
-    document.querySelectorAll(".radio-card").forEach(card => {
-        card.classList.remove("active");
-    });
     const defaultRadio = document.querySelector('input[name="work_model"][value="remote"]');
-    if (defaultRadio) {
-        const parentCard = defaultRadio.closest(".radio-card");
-        if (parentCard) parentCard.classList.add("active");
-        toggleLocationFields(defaultRadio);
-    }
+    if (defaultRadio) selectWorkModel(defaultRadio);
     
     showScreen("onboarding-screen");
 }

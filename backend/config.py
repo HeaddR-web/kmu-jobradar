@@ -2,7 +2,7 @@
 
 Hintergrund: Env-Vars werden heute in mehreren Backend-Dateien direkt aus
 `os.environ` gelesen (auth.py, main.py, job_portals.py, matching_engine.py,
-migrations.py, telegram_bot.py). Dieses Modul bündelt das Laden der `.env`-Datei
+migrations.py). Dieses Modul bündelt das Laden der `.env`-Datei
 an einer Stelle und dokumentiert die erwarteten Variablen. Die bestehenden
 verteilten `os.environ.get(...)`-Aufrufe bleiben gültig: `load_env()` füllt
 `os.environ`, sodass sich an den Lesestellen nichts ändern muss.
@@ -37,7 +37,6 @@ def load_env() -> bool:
 #                       Bewertung läuft nur noch regelbasiert). Kann aus der .env raus.
 #   ALLOWED_ORIGINS   — komma-separierte CORS-Origin-Liste (main.py); Default: localhost-Dev
 #   COOKIE_SECURE     — "1"/"true" setzt das Secure-Flag auf Session-Cookies (auth.py)
-#   AUTOPILOT_ENABLED — "1"/"true" aktiviert den (single-profile) Autopilot beim Start (main.py)
 #   CREATOR_EMAIL     — E-Mail des Ersteller-Accounts für die Migration (migrations.py)
 #   CREATOR_PASSWORD  — Passwort des Ersteller-Accounts für die Migration (migrations.py)
 #   REGISTRATION_OPEN — "false" lehnt ALLE neuen /api/register-Anfragen ab (main.py);

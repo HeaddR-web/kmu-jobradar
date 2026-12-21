@@ -16,4 +16,17 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - run: pip install -r requirements.txt
-      - run: python test_quality.py --unit
+      # Alle Tests ohne Netzzugriff. Die Live-Tests (test_e2e_live.py,
+      # test_egress_live.py) laufen nur von Hand.
+      - name: Offline-Tests
+        run: |
+          fehler=0
+          for t in test_*.py; do
+            case "$t" in *_live.py) continue ;; esac
+            args=""
+            [ "$t" = test_quality.py ] && args="--unit"
+            echo "::group::$t"
+            python "$t" $args || { echo "::error::$t fehlgeschlagen"; fehler=1; }
+            echo "::endgroup::"
+          done
+          exit $fehler

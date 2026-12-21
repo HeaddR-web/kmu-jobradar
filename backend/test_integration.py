@@ -1,322 +1,510 @@
+"""Integrationstest für den kompletten Suchlauf, vollständig offline.
+
+Fährt die echte Pipeline (``TaskManager._run_research_pipeline``) gegen eine
+isolierte Temp-DB. Alles, was ins Netz ginge, ist ersetzt: Ortssuche, Firmensuche
+(OSM), Domain-Auflösung, Job-Portale, Karriereseiten und die Link-Prüfung.
+
+Geprüft wird das Ergebnis, nicht nur der Durchlauf: welche Stellen und Firmen in
+der Datenbank stehen, welche Meldungen in welcher Reihenfolge rausgehen und was
+bei einem unbrauchbaren Suchort oder ausgefallenen Diensten passiert.
+
+Ausführen:  ``python test_integration.py``
+"""
 import asyncio
+import json
 import os
 import sys
-import json
 import tempfile
+import time
 from pathlib import Path
 
-# Pfad importierbar machen
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+import httpx
 
 import database
-# DB auf eine ISOLIERTE temporäre Datei umbiegen, BEVOR irgendeine Verbindung geöffnet wird.
-# So fasst dieser Integrationstest die Produktions-DB (backend/jobradar.db) NIE an
-# (Vorbild: test_e2e_live.py).
-_tmp_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
-_tmp_db.close()
-database.DB_PATH = Path(_tmp_db.name)
 
-from database import get_db
+# Isolierte Temp-DB, BEVOR irgendeine Verbindung geöffnet wird. Die echte
+# backend/jobradar.db wird nie angefasst.
+database.DB_PATH = Path(tempfile.mkdtemp(prefix="jobradar_integration_")) / "test.db"
+os.environ["CREATOR_EMAIL"] = "creator@test.local"
+os.environ["CREATOR_PASSWORD"] = "creator-pw-123"
+
+import scheduler
+from career_crawler import CareerCrawler
+from discovery_engine import DiscoveryEngine
 from migrations import run_migrations
 from scheduler import task_manager
 
-async def run_end_to_end_integration_test():
-    # Windows Terminal UTF-8 Encoding erzwingen
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding='utf-8')
-        
-    print("=== STARTE END-TO-END INTEGRATIONSTEST ===")
-    
-    # 1. Datenbank initialisieren
-    print(f"[1/4] Bereite isolierte Testdatenbank vor: {database.DB_PATH}")
-    # Die Temp-DB ist frisch (NamedTemporaryFile); die Produktions-DB bleibt unberührt.
-    # run_migrations() baut das Mehrnutzer-Schema (users, user_id, source) auf.
-    run_migrations()
-    
-    # Kriterien festlegen: Eine sehr fokussierte Suche im nahen Umkreis
-    test_criteria = {
-        "city": "Düsseldorf",
-        "radius_km": 2,  # Sehr kleiner Radius für schnellen Test
-        "industry": "IT",
-        "profession": "Python",
-        "work_model": "onsite"
-    }
-    
-    test_cv_text = """
-    Kandidat mit Fokus auf Webentwicklung.
-    Skills: Python, JavaScript, HTML, CSS, SQL, Git.
-    Wohnort: Düsseldorf.
-    """
-    
-    # 2. Registriere einen Mock-Broadcaster im TaskManager, damit wir Logs auf der Konsole sehen
-    # Wir überschreiben temporär die broadcast_status Methode des task_managers für den Test
-    original_broadcast = task_manager.broadcast_status
-    
-    async def mock_broadcast(message):
-        step = message.get("step", "")
-        progress = message.get("progress", 0)
-        msg = message.get("message", "")
-        print(f"   [Pipeline Status] {progress}% | Step: {step} | Log: {msg}")
-        
-    task_manager.broadcast_status = mock_broadcast
-    
-    # 2b. Mock DiscoveryEngine.search_osm_companies to be resilient against Overpass API network failures
-    from discovery_engine import DiscoveryEngine
-    original_search_osm = DiscoveryEngine.search_osm_companies
-    
-    async def mock_search_osm(lat: float, lon: float, radius_km: int, direction: str) -> list:
-        try:
-            res = await original_search_osm(lat, lon, radius_km, direction)
-            if res:
-                return res
-        except Exception:
-            pass
-        
-        print("   [Offline-Mock] Overpass-Server nicht erreichbar oder unvollständig. Nutze ausfallsichere Testdaten...")
+PASS = 0
+FAIL = 0
+
+ORTE = {
+    "düsseldorf": (51.2277, 6.7735),
+    "köln": (50.9375, 6.9603),
+    "münchen": (48.1371, 11.5754),
+    # Nominatim findet auch zu "Remote" irgendeinen Ort. Die Suche darf dort nie ankommen.
+    "remote": (42.0, -124.0),
+}
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"[OK]   {name}")
+    else:
+        FAIL += 1
+        print(f"[FAIL] {name} {('- ' + detail) if detail else ''}")
+
+
+def _firma(name, website, lat=51.2277, lon=6.7735, city="Düsseldorf"):
+    return {"name": name, "street": "Teststr. 1", "city": city, "postcode": "40212",
+            "website": website, "latitude": lat, "longitude": lon}
+
+
+def _stelle(title, firma, text, nr, city):
+    seite = f"https://www.arbeitsagentur.de/jobsuche/jobdetail/{nr}"
+    return {"title": title, "company_name": firma, "raw_text": text, "url": seite, "ba_url": seite,
+            "source": "bundesagentur", "job_city": city, "published_date": "2026-06-08T12:00:00Z",
+            "salary_min": 60000, "salary_max": 80000}
+
+
+class Netz:
+    """Ersatz für alles außerhalb des Rechners. Merkt sich, was angefragt wurde."""
+
+    def __init__(self):
+        self.ortsdienst_fehler = None
+        self.osm = [_firma("Müller IT-Systeme GmbH", "https://mueller-it.de"),
+                    _firma("Hotel Rheinblick", "https://hotel-rheinblick.de")]
+        self.osm_fehler = None
+        self.osm_koordinaten = []
+        self.portal_orte = []
+        self.besuchte_seiten = []
+        self.gesuchte_domains = []
+        self.gepruefte_links = []
+        self.haengender_ort = None
+        self.kaputte_seite = None
+        self.haengende_seite = None
+
+    async def geocode(self, city):
+        if self.ortsdienst_fehler:
+            raise self.ortsdienst_fehler
+        treffer = ORTE.get(city.lower().strip())
+        if not treffer:
+            raise ValueError(f"Ort '{city}' konnte geografisch nicht ermittelt werden.")
+        return treffer
+
+    async def search_osm(self, lat, lon, radius_km, direction):
+        self.osm_koordinaten.append((lat, lon))
+        if self.osm_fehler:
+            raise self.osm_fehler
+        return [dict(f) for f in self.osm]
+
+    async def local_inventory(self, berufsfelder, city, radius_km, per_field=150):
+        self.portal_orte.append(city)
+        if city == self.haengender_ort:
+            await asyncio.sleep(60)
         return [
-            {
-                "name": "Müller IT-Systeme GmbH",
-                "street": "Königsallee 12",
-                "city": "Düsseldorf",
-                "postcode": "40212",
-                "website": "https://mueller-it.de",
-                "latitude": 51.2277,
-                "longitude": 6.7735
-            },
-            {
-                "name": "Bechtle Holding AG Düsseldorf",
-                "street": "Hansaallee 101",
-                "city": "Düsseldorf",
-                "postcode": "40549",
-                "website": "https://bechtle.com",
-                "latitude": 51.2285,
-                "longitude": 6.7745
-            },
-            {
-                "name": "Google Germany GmbH Düsseldorf",
-                "street": "Kaistraße 18",
-                "city": "Düsseldorf",
-                "postcode": "40221",
-                "website": "https://google.com",
-                "latitude": 51.2185,
-                "longitude": 6.7585
-            }
-        ]
-    
-    DiscoveryEngine.search_osm_companies = mock_search_osm
-    
-    # Mock crawler, portal jobs and domain resolver to make the test fully offline and fast
-    import scheduler
-    from career_crawler import CareerCrawler
-    from urllib.parse import urljoin
-    
-    original_fetch_portal_jobs = scheduler.fetch_portal_jobs
-    original_resolve_domain = scheduler.DomainResolver.resolve_domain
-    original_crawl_site = CareerCrawler.crawl_site
-    
-    async def mock_fetch_portal_jobs(keyword, city, radius_km, max_per_portal=100):
-        print("   [Offline-Mock-Portal] Simuliere Portal-Abfrage...")
-        return [
-            {
-                "title": "Python Entwickler (m/w/d)",
-                "company_name": "Müller IT-Systeme GmbH",
-                "raw_text": "Aufgaben: Backend Services in Python entwickeln. Profil: Python, Django, SQL. Wir bieten: Remote, 30 Tage Urlaub.",
-                "url": "https://mueller-it.de/jobs/python-dev",
-                "published_date": "2026-06-08T12:00:00Z",
-                "salary_min": 60000,
-                "salary_max": 80000
-            }
-        ]
-        
-    async def mock_fetch_local_inventory(berufsfelder, city, radius_km, per_field=150):
-        # U2: berufsfeld-first Primärpfad (Python mappt auf IT-Berufsfelder).
-        print(f"   [Offline-Mock-LokalInventar] Simuliere {len(berufsfelder)} Berufsfeld-Abfragen...")
-        return [
-            {
-                "title": "Python Entwickler (m/w/d)",
-                "company_name": "Müller IT-Systeme GmbH",
-                "raw_text": "Aufgaben: Backend Services in Python entwickeln. Profil: Python, Django, SQL. Wir bieten: Remote, 30 Tage Urlaub.",
-                "url": "https://www.arbeitsagentur.de/jobsuche/jobdetail/BA-PY-1",
-                "source": "bundesagentur",
-                "job_city": city,
-                "published_date": "2026-06-08T12:00:00Z",
-                "salary_min": 60000, "salary_max": 80000,
-            },
-            {
-                "title": "Softwareentwickler Python (m/w/d)",
-                "company_name": "KMS Zeitarbeit GmbH",  # -> is_staffing erwartet
-                "raw_text": "Für unseren Kunden suchen wir einen Python-Entwickler. Profil: Python, SQL.",
-                "url": "https://www.arbeitsagentur.de/jobsuche/jobdetail/BA-PY-2",
-                "source": "bundesagentur",
-                "job_city": city,
-                "published_date": "2026-06-10T12:00:00Z",
-                "salary_min": None, "salary_max": None,
-            },
+            _stelle("Python Entwickler (m/w/d)", "Nordwind Software GmbH",
+                    "Python Entwickler (m/w/d)\nAufgaben: Backend Services in Python. Profil: Python, SQL.",
+                    f"BA-1-{city}", city),
+            _stelle("Softwareentwickler Python (m/w/d)", "KMS Zeitarbeit GmbH",
+                    "Softwareentwickler Python (m/w/d)\nFür unseren Kunden suchen wir Verstärkung. "
+                    "Profil: Python, SQL, Git, HTML, CSS, JavaScript.",
+                    f"BA-2-{city}", city),
         ]
 
-    async def mock_resolve_domain(name: str) -> str:
-        print(f"   [Offline-Mock-Domain] Simuliere Domainauflösung für {name}...")
-        if "Müller" in name:
-            return "https://mueller-it.de"
-        return ""
-        
-    async def mock_crawl_site(start_url: str, max_depth: int = 5, max_pages: int = 80) -> dict:
-        print(f"   [Offline-Mock-Crawler] Simuliere Crawl für {start_url}...")
+    async def portal_jobs(self, keywords, city, radius_km, max_per_portal=100):
+        return await self.local_inventory([], city, radius_km)
+
+    async def resolve_domain(self, name):
+        self.gesuchte_domains.append(name)
+        return "https://nordwind.example" if "Nordwind" in name else ""
+
+    async def discover_jobs(self, start_url, max_depth=2, max_pages=30):
+        self.besuchte_seiten.append(start_url)
+        if self.kaputte_seite and self.kaputte_seite in start_url:
+            raise RuntimeError("Seite kaputt")
+        if self.haengende_seite and self.haengende_seite in start_url:
+            await asyncio.sleep(60)
         if "mueller-it.de" in start_url:
-            return {
-                start_url: """
-                <html><body>
-                <h1>Müller IT-Systeme GmbH</h1>
-                <p>Wir bieten spannende Aufgaben und suchen Verstärkung.</p>
-                <div class="job">
-                    <h2>Python Entwickler (m/w/d)</h2>
-                    <p>Deine Aufgaben: Entwicklung von Backend-Systemen mit Python und Django.</p>
-                    <p>Dein Profil: Erfahrung mit Python, SQL und Git. Teamfähigkeit.</p>
-                    <p>Wir bieten: Flexible Arbeitszeiten, Homeoffice-Möglichkeit, 30 Tage Urlaub.</p>
-                    <a href="/jobs/python-dev">Details</a>
-                </div>
-                </body></html>
-                """,
-                urljoin(start_url, "/jobs/python-dev"): """
-                <html><body>
-                <h1>Python Entwickler (m/w/d) bei Müller IT-Systeme</h1>
-                <p>Aufgaben: Backend Services entwickeln.</p>
-                <p>Profil: Python, Django, SQL.</p>
-                <p>Wir bieten: Remote, 30 Tage Urlaub.</p>
-                </body></html>
-                """
-            }
-        elif "bechtle.com" in start_url:
-            return {
-                start_url: """
-                <html><body>
-                <h1>Bechtle Holding AG</h1>
-                <p>Jobs bei Bechtle.</p>
-                <div class="job">
-                    <h2>IT Systemadministrator (m/w/d)</h2>
-                    <p>Aufgaben: Betreuung von IT-Systemen und Netzwerken.</p>
-                    <p>Profil: Linux, Windows Server, Netzwerk-Kenntnisse.</p>
-                    <p>Wir bieten: Weiterbildung, Jobrad, flexible Arbeitszeiten.</p>
-                </div>
-                </body></html>
-                """
-            }
-        else:
-            return {}
-            
-    async def mock_discover_jobs(start_url: str, max_depth: int = 2, max_pages: int = 30):
-        # U7: Die Pipeline ruft discover_jobs (ATS-first) statt crawl_site+segment_html.
-        # Liefert direkt [(job_text, job_url)] (gleiche Form wie segment_html).
-        print(f"   [Offline-Mock-Discover] Simuliere ATS/Crawl-Discovery für {start_url}...")
-        if "mueller-it.de" in start_url:
-            return [(
-                "Python Entwickler (m/w/d) bei Müller IT-Systeme. "
-                "Aufgaben: Backend-Systeme mit Python und Django. "
-                "Profil: Python, SQL, Git. Wir bieten: Homeoffice, 30 Tage Urlaub.",
-                "https://mueller-it.de/jobs/python-dev",
-            )]
+            return [("Python Entwickler Backend (m/w/d)\nMüller IT-Systeme entwickelt Fachanwendungen. "
+                     "Aufgaben: Django-Dienste betreuen. Profil: Python, SQL, Git.",
+                     "https://mueller-it.de/jobs/python-dev"),
+                    ("Koch (m/w/d)\nKantine, Frühschicht, Speisen zubereiten.",
+                     "https://mueller-it.de/jobs/koch")]
+        if "nordwind.example" in start_url:
+            return [("Datenbankentwickler Python (m/w/d)\nNordwind baut Auswertungen für Windparks. "
+                     "Profil: Python, SQL und Statistik.", "https://nordwind.example/jobs/daten")]
         return []
 
-    original_fetch_local_inventory = scheduler.fetch_local_inventory
-    scheduler.fetch_portal_jobs = mock_fetch_portal_jobs
-    scheduler.fetch_local_inventory = mock_fetch_local_inventory
-    scheduler.DomainResolver.resolve_domain = mock_resolve_domain
-    CareerCrawler.crawl_site = mock_crawl_site
-    CareerCrawler.discover_jobs = mock_discover_jobs
+    async def live_url(self, url, timeout=4.0):
+        self.gepruefte_links.append(url)
+        return "" if "tot" in url else url
 
-    # 1b. Test-Nutzer + Mock-Profil (mit user_id) anlegen — die Pipeline lädt das Profil pro Nutzer.
-    profile_dict = {
-        "name": "Test Kandidat",
-        "email": "test@example.com",
-        "skills": ["Python", "JavaScript", "HTML", "CSS", "SQL", "Git"],
-        "target_roles": ["Python"],
-        "locations": ["Düsseldorf"],
-        "radius_km": 2,
-        "work_model": "onsite",
-        "languages": ["Deutsch"],
-        "experience_summary": "Kandidat mit Fokus auf Webentwicklung."
-    }
-    with get_db() as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "INSERT INTO users (email, password_hash) VALUES (?, ?)",
-            ("integration@test.local", "scrypt$placeholder"),
-        )
-        test_user_id = cursor.lastrowid
-        cursor.execute(
-            "INSERT INTO user_profile (user_id, full_text, parsed_json) VALUES (?, ?, ?)",
-            (test_user_id, test_cv_text, json.dumps(profile_dict, ensure_ascii=False)),
-        )
-        conn.commit()
+    def anschliessen(self):
+        DiscoveryEngine.geocode_address = self.geocode
+        DiscoveryEngine.search_osm_companies = self.search_osm
+        CareerCrawler.discover_jobs = self.discover_jobs
+        scheduler.DomainResolver.resolve_domain = self.resolve_domain
+        scheduler.fetch_local_inventory = self.local_inventory
+        scheduler.fetch_portal_jobs = self.portal_jobs
+        scheduler.resolve_live_url = self.live_url
+        return self
 
-    # 3. Pipeline ausführen
-    print("[2/4] Starte die asynchrone Deep-Research Pipeline (das kann 1-2 Minuten dauern)...")
-    test_task_id = "test-integration-task"
-    
+
+def _sql(statement, params=()):
+    conn = database.get_db_connection()
     try:
-        # Führe die Pipeline direkt aus (pro Nutzer skopiert seit U3)
-        await task_manager._run_research_pipeline(test_task_id, test_criteria, test_user_id)
-        print("[3/4] Deep-Research Pipeline beendet. Starte DB-Verifikation...")
-        
-        # 4. Überprüfe die Ergebnisse in der Datenbank
-        with get_db() as conn:
-            cursor = conn.cursor()
-            
-            cursor.execute("SELECT COUNT(*) FROM companies")
-            company_count = cursor.fetchone()[0]
-            
-            cursor.execute("SELECT COUNT(*) FROM jobs")
-            job_count = cursor.fetchone()[0]
-            
-            print(f"\n[4/4] INTEGRATIONSTEST-ERGEBNISSE:")
-            print(f"   - Gefundene & gespeicherte Firmen in DB: {company_count}")
-            print(f"   - Gefundene & analysierte Jobs in DB: {job_count}")
-            
-            assert company_count > 0, "Es wurden keine Firmen gefunden! Ist das OSM/Overpass-Netzwerk erreichbar?"
-            
-            # Details ausgeben
-            print("\n   --- Gescannte Firmen-Stichprobe (Top 3): ---")
-            cursor.execute("SELECT name, domain, city FROM companies LIMIT 3")
-            for row in cursor.fetchall():
-                print(f"     * {row['name']} | Website: {row['domain']} | Ort: {row['city']}")
-                
-            print("\n   --- Analysierte Jobs-Stichprobe (Top 3): ---")
-            cursor.execute("""
-                SELECT j.title, c.name as comp_name, j.fit_score 
-                FROM jobs j 
-                JOIN companies c ON j.company_id = c.id 
-                ORDER BY j.fit_score DESC LIMIT 3
-            """)
-            rows = cursor.fetchall()
-            if not rows:
-                print("     * (Keine echten Jobs direkt auf Karriereseiten extrahiert - das ist normal, wenn die lokalen KMUs gerade keine offenen Inserate auf ihren Seiten haben.)")
-            for row in rows:
-                print(f"     * {row['title']} bei {row['comp_name']} | Fit-Score: {row['fit_score']}%")
-                
-            print("\n==============================================")
-            print("[OK] INTEGRATIONSTEST ERFOLGREICH ABGESCHLOSSEN!")
-            print("==============================================")
-        
-    except AssertionError as e:
-        print(f"\n[FAIL] INTEGRATIONS-ASSERTION FEHLGESCHLAGEN: {e}")
-        sys.exit(1)
-    except Exception as e:
-        print(f"\n[FAIL] UNERWARTETER FEHLER BEIM INTEGRATIONSTEST: {e}")
-        sys.exit(1)
+        rows = conn.execute(statement, params).fetchall()
+        conn.commit()
+        return rows
     finally:
-        # Wiederherstellen
-        task_manager.broadcast_status = original_broadcast
-        DiscoveryEngine.search_osm_companies = original_search_osm
-        scheduler.fetch_portal_jobs = original_fetch_portal_jobs
-        scheduler.fetch_local_inventory = original_fetch_local_inventory
-        scheduler.DomainResolver.resolve_domain = original_resolve_domain
-        CareerCrawler.crawl_site = original_crawl_site
-        # Isolierte Temp-DB (inkl. WAL/SHM-Beidateien) aufräumen
-        for suffix in ("", "-wal", "-shm"):
-            try:
-                os.remove(str(database.DB_PATH) + suffix)
-            except OSError:
-                pass
+        conn.close()
+
+
+def _nutzer(email):
+    _sql("INSERT INTO users (email, password_hash) VALUES (?, ?)", (email, "scrypt$platzhalter"))
+    user_id = _sql("SELECT id FROM users WHERE email = ?", (email,))[0][0]
+    profil = {"name": "Test", "skills": ["Python", "SQL", "Git"], "target_roles": ["Python"],
+              "locations": ["Düsseldorf"], "radius_km": 25, "work_model": "onsite"}
+    _sql("INSERT INTO user_profile (user_id, full_text, parsed_json) VALUES (?, ?, ?)",
+         (user_id, "Test", json.dumps(profil, ensure_ascii=False)))
+    return user_id
+
+
+def _altbestand(user_id, firma="Altfirma Software GmbH", domain="https://altfirma.example",
+                lat=51.23, lon=6.78, city="Düsseldorf"):
+    _sql("INSERT INTO companies (user_id, name, domain, street, city, postcode, latitude, longitude) "
+         "VALUES (?, ?, ?, '', ?, '', ?, ?)", (user_id, firma, domain, city, lat, lon))
+    cid = _sql("SELECT id FROM companies WHERE user_id = ? AND name = ?", (user_id, firma))[0][0]
+    _sql("INSERT INTO jobs (user_id, company_id, title, raw_text, parsed_json, fit_score, url, status) "
+         "VALUES (?, ?, 'Alte Stelle', 'Text', '{}', 50, ?, 'new')", (user_id, cid, domain + "/alt"))
+
+
+def _firmen(user_id):
+    return {r[0] for r in _sql("SELECT name FROM companies WHERE user_id = ?", (user_id,))}
+
+
+def _stellen(user_id):
+    return {r[0] for r in _sql("SELECT title FROM jobs WHERE user_id = ?", (user_id,))}
+
+
+async def _suchlauf(user_id, task_id="lauf", **abweichend):
+    """Startet einen Suchlauf und gibt alle Meldungen zurück, die rausgegangen sind."""
+    criteria = {"city": "Düsseldorf", "radius_km": 25, "industry": "IT",
+                "profession": "Python", "work_model": "onsite", **abweichend}
+    meldungen = []
+
+    class Socket:
+        async def send_json(self, message):
+            meldungen.append(message)
+
+    task_manager.user_websockets[user_id] = {Socket()}
+    task_manager.task_owner[task_id] = user_id
+    await task_manager._run_research_pipeline(task_id, criteria, user_id)
+    task_manager.user_websockets.pop(user_id, None)
+    return meldungen
+
+
+def _schritte(meldungen):
+    """Folge der Schritte ohne direkte Wiederholungen."""
+    folge = []
+    for m in meldungen:
+        if m.get("step") and (not folge or folge[-1] != m["step"]):
+            folge.append(m["step"])
+    return folge
+
+
+async def test_normalfall():
+    print("\n--- Normaler Suchlauf ---")
+    netz = Netz().anschliessen()
+    user_id, fremd = _nutzer("normal@test.local"), _nutzer("fremd@test.local")
+    _altbestand(user_id)
+    _altbestand(fremd)
+
+    meldungen = await _suchlauf(user_id)
+    folge = [s for s in _schritte(meldungen) if s != "quality_warning"]
+    check("Schritte in der richtigen Reihenfolge",
+          folge == ["geocoding", "geocoding_complete", "discovery", "discovery_complete", "resolving",
+                    "resolving_complete", "crawling", "matching", "completed"], str(folge))
+    check("alle Meldungen tragen die task_id", all(m.get("task_id") == "lauf" for m in meldungen))
+
+    erwartet = {"Python Entwickler (m/w/d)", "Softwareentwickler Python (m/w/d)",
+                "Python Entwickler Backend (m/w/d)", "Datenbankentwickler Python (m/w/d)"}
+    check("genau die vier passenden Stellen gespeichert", _stellen(user_id) == erwartet, str(_stellen(user_id)))
+    check("Firmen gespeichert, Hotel und Altbestand nicht dabei",
+          _firmen(user_id) == {"Müller IT-Systeme GmbH", "Nordwind Software GmbH", "Job-Portale"},
+          str(_firmen(user_id)))
+    check("Hotel wurde nicht besucht", not any("hotel" in u for u in netz.besuchte_seiten))
+    check("fremder Bestand unberührt", _stellen(fremd) == {"Alte Stelle"})
+
+    treffer = {m["job"]["title"]: m["job"] for m in meldungen if m.get("type") == "job_scored"}
+    check("je gespeicherter Stelle eine Live-Meldung", set(treffer) == erwartet, str(set(treffer)))
+    check("Zeitarbeit erkannt", [t for t, j in treffer.items() if j["is_staffing"]]
+          == ["Softwareentwickler Python (m/w/d)"])
+    herkunft = {t: j["source"] for t, j in treffer.items()}
+    check("Herkunft stimmt", herkunft.get("Python Entwickler Backend (m/w/d)") == "career_page"
+          and herkunft.get("Python Entwickler (m/w/d)") == "bundesagentur", str(herkunft))
+
+    stats = meldungen[-1].get("stats") or {}
+    check("Abschlusszahlen stimmen", stats == {
+        "companies": 1, "inventory": 4, "jobs_evaluated": 4, "jobs_saved": 4,
+        "jobs_skipped_low": 0, "portals_failed": False,
+        "job_count": 4, "min_score": 20}, str(stats))
+    check("Lauf ist aufgeräumt", "lauf" not in task_manager.task_owner)
+
+
+async def test_behalten():
+    print("\n--- Bisherige Treffer behalten ---")
+    Netz().anschliessen()
+    user_id = _nutzer("behalten@test.local")
+    _altbestand(user_id)
+    await _suchlauf(user_id, clear_previous=False)
+    check("alte und neue Stellen vorhanden", "Alte Stelle" in _stellen(user_id) and len(_stellen(user_id)) == 5,
+          str(_stellen(user_id)))
+
+
+async def _unbrauchbarer_ort(name, city, stichwort, ortsdienst_fehler=None):
+    netz = Netz().anschliessen()
+    netz.ortsdienst_fehler = ortsdienst_fehler
+    user_id = _nutzer(f"ort-{name}@test.local")
+    _altbestand(user_id)
+    meldungen = await _suchlauf(user_id, city=city)
+    letzte = meldungen[-1] if meldungen else {}
+    check(f"{name}: Lauf endet mit einer Fehlermeldung", letzte.get("step") == "failed", str(letzte.get("step")))
+    check(f"{name}: Meldung nennt den Grund", stichwort in letzte.get("message", ""), letzte.get("message", ""))
+    check(f"{name}: kein 'Systemfehler' in der Meldung", "Systemfehler" not in letzte.get("message", ""))
+    check(f"{name}: Bestand unverändert", _stellen(user_id) == {"Alte Stelle"}
+          and _firmen(user_id) == {"Altfirma Software GmbH"}, f"{_stellen(user_id)} {_firmen(user_id)}")
+    check(f"{name}: keine Portal- oder Firmensuche", not netz.portal_orte and not netz.osm_koordinaten)
+
+
+async def test_unbrauchbarer_ort():
+    print("\n--- Unbrauchbarer Suchort ---")
+    await _unbrauchbarer_ort("leer", "", "Bitte gib einen Ort")
+    await _unbrauchbarer_ort("leerzeichen", "   ", "Bitte gib einen Ort")
+    await _unbrauchbarer_ort("fehlt", None, "Bitte gib einen Ort")
+    await _unbrauchbarer_ort("remote", "Remote", "Bitte gib einen Ort")
+    await _unbrauchbarer_ort("nur-zeichen", " , ; ", "Bitte gib einen Ort")
+    await _unbrauchbarer_ort("unbekannt", "Xyzhausen", "Xyzhausen")
+    await _unbrauchbarer_ort("bindestrich", "-", "Bitte gib einen Ort")
+    await _unbrauchbarer_ort("dienst-aus", "Köln", "nicht erreichbar",
+                             ortsdienst_fehler=httpx.ConnectError("kein Netz"))
+    await _unbrauchbarer_ort("dienst-kaputt", "Köln", "nicht erreichbar",
+                             ortsdienst_fehler=json.JSONDecodeError("kein JSON", "<html>", 0))
+
+
+async def test_teilweise_bekannt():
+    print("\n--- Ein Ort bekannt, einer nicht ---")
+    netz = Netz().anschliessen()
+    user_id = _nutzer("teilweise@test.local")
+    meldungen = await _suchlauf(user_id, city="Köln, Xyzhausen, Remote")
+    check("Lauf endet erfolgreich", meldungen[-1].get("step") == "completed", str(meldungen[-1].get("step")))
+    check("Portale nur für den gefundenen Ort", netz.portal_orte == ["Köln"], str(netz.portal_orte))
+    check("Firmensuche nur am gefundenen Ort", netz.osm_koordinaten == [ORTE["köln"]], str(netz.osm_koordinaten))
+    check("nicht gefundener Ort wird genannt",
+          any("Xyzhausen" in m.get("message", "") and "nicht gefunden" in m.get("message", "") for m in meldungen))
+
+
+async def test_firmen_reserve():
+    print("\n--- Firmensuche liefert nichts: gespeicherte Firmen als Reserve ---")
+    netz = Netz().anschliessen()
+    netz.osm = []
+    user_id = _nutzer("reserve@test.local")
+    _altbestand(user_id, "Nah Software GmbH", "https://nah.example")
+    _altbestand(user_id, "Fern Software GmbH", "https://fern.example", *ORTE["münchen"], city="München")
+    _altbestand(user_id, "Ohne Koordinaten GmbH", "https://ohne.example", 0.0, 0.0, "Düsseldorf")
+    _altbestand(user_id, "Fern ohne Koordinaten GmbH", "https://fernohne.example", 0.0, 0.0, "München")
+    _altbestand(user_id, "Job-Portale", "", 0.0, 0.0, "Düsseldorf")
+    meldungen = await _suchlauf(user_id)
+    check("Lauf endet erfolgreich", meldungen[-1].get("step") == "completed")
+    check("passende gespeicherte Firmen werden besucht",
+          {"https://nah.example", "https://ohne.example"} <= set(netz.besuchte_seiten), str(netz.besuchte_seiten))
+    check("Firmen aus anderen Orten nicht", not any("fern" in u for u in netz.besuchte_seiten))
+    check("Reserve bleibt für den nächsten Lauf gespeichert",
+          {"Nah Software GmbH", "Ohne Koordinaten GmbH"} <= _firmen(user_id), str(_firmen(user_id)))
+    check("Sammeleintrag 'Job-Portale' gilt nicht als Firma", "Job-Portale" not in netz.gesuchte_domains)
+    check("alte Stellen trotzdem ersetzt", "Alte Stelle" not in _stellen(user_id))
+
+    netz = Netz().anschliessen()
+    netz.osm = []
+    await _suchlauf(user_id)
+    check("Reserve trägt auch den zweiten Ausfall", "https://nah.example" in netz.besuchte_seiten)
+
+    netz = Netz().anschliessen()
+    await _suchlauf(user_id)
+    check("Reserve wird nicht benutzt, wenn die Firmensuche liefert",
+          "https://nah.example" not in netz.besuchte_seiten, str(netz.besuchte_seiten))
+
+
+async def test_abbruch():
+    print("\n--- Abbruch mitten im Lauf ---")
+    netz = Netz().anschliessen()
+    netz.osm_fehler = RuntimeError("Testabbruch")
+    user_id = _nutzer("abbruch@test.local")
+    _altbestand(user_id)
+    meldungen = await _suchlauf(user_id)
+    check("Abbruch wird gemeldet", meldungen[-1].get("step") == "failed"
+          and "Testabbruch" in meldungen[-1].get("message", ""))
+    check("Bestand bleibt, solange nichts Neues da ist", _stellen(user_id) == {"Alte Stelle"})
+    check("Lauf ist aufgeräumt", "lauf" not in task_manager.task_owner)
+
+
+async def test_direktlink():
+    print("\n--- Direktlink zum Arbeitgeber ---")
+    netz = Netz().anschliessen()
+    original = netz.local_inventory
+
+    async def mit_direktlinks(*args, **kwargs):
+        stellen = await original(*args, **kwargs)
+        stellen[0]["externe_url"] = "https://nordwind.example/bewerben/7"
+        stellen[1]["externe_url"] = "https://tot.example/weg"
+        return stellen
+
+    scheduler.fetch_local_inventory = mit_direktlinks
+    user_id = _nutzer("direktlink@test.local")
+    await _suchlauf(user_id)
+    links = dict(_sql("SELECT title, url FROM jobs WHERE user_id = ?", (user_id,)))
+    check("lebender Direktlink ersetzt die Seite der Arbeitsagentur",
+          links.get("Python Entwickler (m/w/d)") == "https://nordwind.example/bewerben/7", str(links))
+    check("toter Direktlink: Seite der Arbeitsagentur bleibt",
+          "arbeitsagentur.de" in links.get("Softwareentwickler Python (m/w/d)", ""), str(links))
+    check("nur die beiden Direktlinks geprüft", len(netz.gepruefte_links) == 2, str(netz.gepruefte_links))
+
+    # Beide Direktlinks enden auf derselben Seite, etwa der Stellenübersicht des Arbeitgebers.
+    # Die Adresse ist der Schlüssel in der Datenbank, eine Stelle würde die andere überschreiben.
+    async def auf_uebersicht(url, timeout=4.0):
+        return "https://nordwind.example/jobs"
+
+    netz = Netz().anschliessen()
+    scheduler.fetch_local_inventory, scheduler.resolve_live_url = mit_direktlinks, auf_uebersicht
+    user_id = _nutzer("sammelseite@test.local")
+    await _suchlauf(user_id)
+    links = dict(_sql("SELECT title, url FROM jobs WHERE user_id = ?", (user_id,)))
+    check("gemeinsame Zielseite: beide Stellen bleiben mit eigenem Link",
+          all("arbeitsagentur.de" in links.get(t, "") for t in
+              ("Python Entwickler (m/w/d)", "Softwareentwickler Python (m/w/d)")), str(links))
+
+    # Die Zielseite gehört schon einer Stelle von der Karriereseite.
+    async def auf_vorhandene(url, timeout=4.0):
+        return "https://mueller-it.de/jobs/python-dev" if "nordwind" in url else ""
+
+    netz = Netz().anschliessen()
+    scheduler.fetch_local_inventory, scheduler.resolve_live_url = mit_direktlinks, auf_vorhandene
+    user_id = _nutzer("belegt@test.local")
+    await _suchlauf(user_id)
+    links = dict(_sql("SELECT title, url FROM jobs WHERE user_id = ?", (user_id,)))
+    check("belegte Zielseite: vorhandene Stelle wird nicht überschrieben",
+          links.get("Python Entwickler Backend (m/w/d)") == "https://mueller-it.de/jobs/python-dev"
+          and "arbeitsagentur.de" in links.get("Python Entwickler (m/w/d)", ""), str(links))
+
+
+async def test_stoerungen():
+    print("\n--- Einzelne Quellen hängen oder sind kaputt ---")
+    netz = Netz().anschliessen()
+    netz.haengender_ort = "Köln"
+    netz.kaputte_seite = "mueller-it.de"
+    user_id = _nutzer("stoerung@test.local")
+    portal_budget, firmen_budget = scheduler.PORTAL_FETCH_BUDGET_S, scheduler.COMPANY_CRAWL_BUDGET_S
+    scheduler.PORTAL_FETCH_BUDGET_S = 0.3
+    scheduler.COMPANY_CRAWL_BUDGET_S = 0.1
+    try:
+        start = time.monotonic()
+        meldungen = await _suchlauf(user_id, city="Düsseldorf, Köln")
+        check("hängendes Portal hält den Lauf nicht auf", time.monotonic() - start < 5,
+              f"{time.monotonic() - start:.1f} s")
+        check("Lauf endet trotz Störungen erfolgreich", meldungen[-1].get("step") == "completed",
+              str(meldungen[-1]))
+        check("ein Ort fertig: kein Ausfall gemeldet",
+              (meldungen[-1].get("stats") or {}).get("portals_failed") is False, str(meldungen[-1]))
+        check("fertige Quellen bleiben erhalten", _stellen(user_id) == {
+            "Python Entwickler (m/w/d)", "Softwareentwickler Python (m/w/d)",
+            "Datenbankentwickler Python (m/w/d)"}, str(_stellen(user_id)))
+        check("keine Aufgabe läuft weiter", len(asyncio.all_tasks()) == 1, str(len(asyncio.all_tasks())))
+
+        netz = Netz().anschliessen()
+        netz.haengender_ort = "Düsseldorf"
+        meldungen = await _suchlauf(user_id)
+        check("Ausfall der Job-Portale steht im Abschlussbericht",
+              (meldungen[-1].get("stats") or {}).get("portals_failed") is True, str(meldungen[-1]))
+        check("Ausfall der Job-Portale wird im Verlauf gemeldet",
+              any("nicht erreichbar" in m.get("message", "") for m in meldungen))
+
+        netz = Netz().anschliessen()
+        netz.haengende_seite = "mueller-it.de"
+        start = time.monotonic()
+        meldungen = await _suchlauf(user_id)
+        check("hängende Karriereseite hält den Lauf nicht auf", time.monotonic() - start < 5,
+              f"{time.monotonic() - start:.1f} s")
+        check("hängende Karriereseite wird übersprungen", meldungen[-1].get("step") == "completed"
+              and "Python Entwickler Backend (m/w/d)" not in _stellen(user_id)
+              and "Python Entwickler (m/w/d)" in _stellen(user_id), str(_stellen(user_id)))
+    finally:
+        scheduler.PORTAL_FETCH_BUDGET_S, scheduler.COMPANY_CRAWL_BUDGET_S = portal_budget, firmen_budget
+
+
+async def test_auswahl():
+    print("\n--- Obergrenze für die Bewertung ---")
+    Netz().anschliessen()
+    user_id = _nutzer("auswahl@test.local")
+    grenze = scheduler.PRERANK_TOP_N
+    scheduler.PRERANK_TOP_N = 2
+    try:
+        meldungen = await _suchlauf(user_id)
+    finally:
+        scheduler.PRERANK_TOP_N = grenze
+    stats = meldungen[-1].get("stats") or {}
+    check("vier gefunden, zwei bewertet", (stats.get("inventory"), stats.get("jobs_evaluated")) == (4, 2), str(stats))
+    check("höchstens zwei gespeichert", len(_stellen(user_id)) == 2, str(_stellen(user_id)))
+
+
+async def test_endpunkt():
+    print("\n--- /api/onboarding ---")
+    import auth
+    import main
+    Netz().anschliessen()
+    user_id = _nutzer("endpunkt@test.local")
+    gestartet = []
+    original = task_manager.start_deep_research
+    task_manager.start_deep_research = lambda criteria, uid: gestartet.append(criteria) or "task-1"
+    main.app.dependency_overrides[auth.current_user] = lambda: user_id
+
+    def profil():
+        return _sql("SELECT parsed_json FROM user_profile WHERE user_id = ?", (user_id,))[0][0]
+
+    formular = {"radius_km": 25, "industry": "IT", "profession": "Java", "work_model": "remote"}
+    try:
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            vorher = profil()
+            for ort in ("Remote", "Xyzhausen", "  ", ""):
+                antwort = await client.post("/api/onboarding", data={**formular, "city": ort})
+                check(f"Ort {ort!r}: Antwort 400 mit Meldung",
+                      antwort.status_code == 400 and bool(antwort.json().get("detail")),
+                      f"{antwort.status_code} {antwort.text[:120]}")
+            check("Profil unverändert, kein Lauf gestartet", profil() == vorher and not gestartet)
+
+            antwort = await client.post("/api/onboarding", data={**formular, "city": "Köln, Xyzhausen"})
+            check("brauchbarer Ort startet den Lauf", antwort.status_code == 200 and len(gestartet) == 1,
+                  f"{antwort.status_code} {antwort.text[:120]}")
+            check("Profil übernimmt nur den gefundenen Ort", json.loads(profil()).get("locations") == ["Köln"],
+                  str(json.loads(profil()).get("locations")))
+    finally:
+        task_manager.start_deep_research = original
+        main.app.dependency_overrides.clear()
+
+
+async def main_test():
+    run_migrations()
+    for test in (test_normalfall, test_behalten, test_unbrauchbarer_ort, test_teilweise_bekannt,
+                 test_firmen_reserve, test_abbruch, test_direktlink, test_stoerungen,
+                 test_auswahl, test_endpunkt):
+        await test()
+    print(f"\n{PASS} bestanden, {FAIL} fehlgeschlagen")
+
 
 if __name__ == "__main__":
-    asyncio.run(run_end_to_end_integration_test())
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    asyncio.run(main_test())
+    raise SystemExit(1 if FAIL else 0)

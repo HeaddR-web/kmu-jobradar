@@ -304,93 +304,25 @@ def test_pipeline_validation():
 
 
 # ============================================================
-# 7. BA-CLIENT: angebotsart=1 immer gesetzt (kein Ausbildungs-Leak)
+# 7. BA-CLIENT: Eckdaten reichen für die Bewertung
 # ============================================================
-def test_ba_angebotsart_guard():
-    print('\n--- BA-Client: angebotsart=1 Guard ---')
-    import inspect
+def test_ba_text_aus_eckdaten():
+    """Die Trefferliste enthält keine Beschreibung, der Text entsteht aus den Eckdaten."""
+    print('\n--- BA-Client: Text aus Eckdaten ---')
     from job_portals import BundesagenturClient
 
-    source = inspect.getsource(BundesagenturClient.search_jobs)
-    if '"angebotsart": 1' in source or "'angebotsart': 1" in source:
-        ok('BundesagenturClient setzt angebotsart=1 im Request-Payload')
+    raw = BundesagenturClient._parse_stellenangebot({
+        "referenznummer": "TEST-001", "stellenangebotsTitel": "Business Analyst (m/w/d)", "firma": "Muster GmbH",
+        "stellenlokationen": [{"adresse": {"ort": "Düsseldorf", "plz": "40210"}}],
+    }, "Düsseldorf")["raw_text"]
+    if len(raw) >= 50:
+        ok(f'{len(raw)} Zeichen aus Titel, Firma und Ort')
     else:
-        fail('angebotsart=1 fehlt — Ausbildungsstellen werden wieder mitgeliefert!')
-
-    # Auch sicherstellen dass kein anderer Wert gesetzt wird
-    import re
-    match = re.search(r'["\']angebotsart["\']:\s*(\d+)', source)
-    if match:
-        val = match.group(1)
-        if val == '1':
-            ok('angebotsart-Wert ist korrekt 1 (nicht 2=Ausbildung, 34=Praktikum, etc.)')
-        else:
-            fail(f'angebotsart hat falschen Wert: {val} (erwartet: 1)')
+        fail(f'nur {len(raw)} Zeichen, zu kurz für die Bewertung')
 
 
 # ============================================================
-# 8. BA-CLIENT: Beschreibungs-Fallback auf stellenbeschreibung
-# ============================================================
-async def test_ba_description_fallback():
-    print('\n--- BA-Client: Beschreibungs-Fallback ---')
-    from unittest.mock import AsyncMock, MagicMock, patch
-    from job_portals import BundesagenturClient
-
-    base_job = {
-        "refnr": "TEST-001",
-        "titel": "Business Analyst (m/w/d)",
-        "arbeitgeber": "Muster GmbH",
-        "beruf": "",
-        "arbeitsort": {"ort": "Düsseldorf", "plz": "40210", "region": "NRW"},
-        "arbeitszeitModelle": ["Vollzeit"],
-        "befristung": "",
-        "eintrittsdatum": "",
-        "externeUrl": "",
-    }
-
-    async def call_with_descriptions(kurz, lang):
-        job = {**base_job, "kurzbeschreibung": kurz, "stellenbeschreibung": lang}
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"stellenangebote": [job], "maxErgebnisse": 1}
-        mock_resp.raise_for_status.return_value = None
-        mock_client = AsyncMock()
-        mock_client.get.return_value = mock_resp
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=None)
-        with patch('httpx.AsyncClient', return_value=mock_client):
-            return await BundesagenturClient.search_jobs('Analyst', 'Düsseldorf', 25, max_results=5)
-
-    # Fall 1: kurzbeschreibung leer → stellenbeschreibung als Fallback
-    fallback_text = 'Wir suchen einen erfahrenen Business Analyst für unser Team. Aufgaben: Anforderungsanalyse und Prozessoptimierung. Profil: JIRA, Agile-Kenntnisse.'
-    jobs = await call_with_descriptions('', fallback_text)
-    if not jobs:
-        fail('Kein Job zurückgegeben')
-    elif fallback_text[:30] in jobs[0]['raw_text']:
-        ok(f'stellenbeschreibung als Fallback genutzt ({len(jobs[0]["raw_text"])} Zeichen gesamt)')
-    else:
-        fail(f'Fallback auf stellenbeschreibung greift nicht. raw_text: {jobs[0]["raw_text"][:80]}')
-
-    # Fall 2: beide Felder leer → Metadaten allein ≥50 Zeichen (Titel + Firma + Ort reichen)
-    jobs2 = await call_with_descriptions('', '')
-    if not jobs2:
-        fail('Kein Job ohne Beschreibung zurückgegeben')
-    else:
-        raw = jobs2[0]['raw_text']
-        if len(raw) >= 50:
-            ok(f'Ohne Beschreibung: {len(raw)} Zeichen durch Metadaten (Titel+Firma+Ort)')
-        else:
-            fail(f'Ohne Beschreibung nur {len(raw)} Zeichen — zu kurz für sinnvolles Matching')
-
-    # Fall 3: kurzbeschreibung gesetzt → wird bevorzugt
-    jobs3 = await call_with_descriptions('Kurze Beschreibung der Stelle in Düsseldorf.', fallback_text)
-    if jobs3 and 'Kurze Beschreibung' in jobs3[0]['raw_text']:
-        ok('kurzbeschreibung wird bevorzugt wenn vorhanden')
-    else:
-        fail('kurzbeschreibung wird nicht bevorzugt')
-
-
-# ============================================================
-# 9. KEIN GEMINI-WEG (Entscheidung 12.10.2026)
+# 8. KEIN GEMINI-WEG (Entscheidung 12.10.2026)
 # ============================================================
 async def test_kein_gemini_weg():
     """Profildaten dürfen nie an Gemini gehen, auch nicht mit gesetztem Key.
@@ -801,8 +733,7 @@ async def main():
     test_keyword_filter()
     test_deduplication()
     test_pipeline_validation()
-    test_ba_angebotsart_guard()
-    await test_ba_description_fallback()
+    test_ba_text_aus_eckdaten()
     await test_kein_gemini_weg()
     test_titel_klammer()
     test_compound_keyword_matching()

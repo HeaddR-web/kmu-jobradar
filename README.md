@@ -30,15 +30,16 @@ Der Crawler ruft fremde Adressen auf, deshalb:
 
 ## Tests
 
-15 Testdateien unter [`backend/`](backend), darunter URL-Sicherheit, Nutzer-Isolation, Migration, Regression und Quellen. Die schnellen Unit-Tests laufen bei jedem Push auf GitHub, lokal so:
+13 Testdateien unter [`backend/`](backend) kommen ohne Netz aus, darunter URL-Sicherheit, Nutzer-Isolation, Migration, Suchlauf und Quellen. Sie laufen alle bei jedem Push auf GitHub. Lokal startet man sie einzeln:
 
 ```bash
 cd backend
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python3 test_quality.py --unit
+.venv/bin/python3 test_integration.py
 ```
 
-Live-Tests gegen echte Quellen (`test_e2e_live.py`, `test_egress_live.py`) sind getrennt und laufen nur bewusst.
+Zwei Live-Tests gegen echte Quellen (`test_e2e_live.py`, `test_egress_live.py`) sind getrennt und laufen nur von Hand.
 
 ## Starten
 
@@ -49,7 +50,7 @@ cd backend
 
 Danach `http://localhost:8000` öffnen. Nur ansehen geht mit `.venv/bin/python3 demo.py`: eigene Datenbank, sieben erfundene Stellen, Adresse und Zugang stehen in der Ausgabe.
 
- Unter Windows geht es auch per `start.bat`, unter macOS per `start.command`. Einstellungen sind optional, die Vorlage liegt in [`backend/.env.example`](backend/.env.example).
+Unter Windows geht es auch per `start.bat`, unter macOS per `start.command`. Einstellungen sind optional, die Vorlage liegt in [`backend/.env.example`](backend/.env.example).
 
 ## Technik
 

@@ -20,7 +20,7 @@ Naheliegende „Lösung": die BA nur nach **Ort+Radius** abfragen (das volle lok
 ## Guidance
 
 **1. Die BA-Orts-Abfrage ist recency-sortiert und hat KEINEN Sort-Parameter.**
-Eine reine Orts-Abfrage (`wo`+`umkreis`, ohne `was`) an `rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v4/jobs` liefert die Treffer **nach Aktualität** (neueste zuerst). Es gibt keinen Relevanz-/Sort-Parameter. Folge: ein „fetch top-N und ranke"-Ansatz schneidet relevante Nischenrollen weg, **bevor** das Fit-Ranking sie überhaupt sieht.
+Eine reine Orts-Abfrage (`wo`+`umkreis`, ohne `was`) an `rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v6/jobs` liefert die Treffer **nach Aktualität** (neueste zuerst). Es gibt keinen Relevanz-/Sort-Parameter. Folge: ein „fetch top-N und ranke"-Ansatz schneidet relevante Nischenrollen weg, **bevor** das Fit-Ranking sie überhaupt sieht.
 Empirisch (Ingolstadt, 30 km, letzte 90 Tage): **4799** Jobs total, in den **neuesten 600** kein einziger Analyst-/BI-/Requirements-Titel (nur 7 Controller, erster auf Rang 112).
 
 **2. Stattdessen serverseitig per `berufsfeld` eingrenzen — die gültigen Werte liefert die API selbst.**

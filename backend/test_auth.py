@@ -63,6 +63,17 @@ def run() -> None:
 
     if have_client:
         with TestClient(main.app) as client:
+            # --- Oberfläche: nach einem Update darf keine alte Fassung im Browser hängen ---
+            for pfad in ("/", "/static/app.js", "/static/style.css"):
+                r = client.get(pfad)
+                check(f"{pfad}: Browser fragt bei jedem Laden nach (no-cache)",
+                      r.status_code == 200 and r.headers.get("cache-control") == "no-cache",
+                      f"status={r.status_code} cache-control={r.headers.get('cache-control')}")
+            r = client.get("/static/app.js", headers={"If-None-Match": client.get("/static/app.js").headers["etag"]})
+            check("/static/app.js: unverändert -> 304 ohne neuen Download, weiter no-cache",
+                  r.status_code == 304 and r.headers.get("cache-control") == "no-cache",
+                  f"status={r.status_code} cache-control={r.headers.get('cache-control')}")
+
             # Registrierung legt Nutzer an
             r = client.post("/api/register", data={"email": "alice@test.local", "password": "alice-pw-123"})
             check("Registrierung -> 200", r.status_code == 200, f"status={r.status_code} body={r.text[:120]}")

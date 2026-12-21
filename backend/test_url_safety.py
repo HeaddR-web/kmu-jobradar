@@ -7,13 +7,17 @@ Deckt alle Schichten ab, durch die eine gecrawlte URL läuft:
   * ``MatchingEngine.normalize_url`` macht aus ``javascript:x`` kein ``javascript://x``
   * ``_persist_and_emit_job`` speichert keine unsichere URL (Temp-DB)
   * ``main._safe_job_links`` leert unsichere url/company_website im Lesepfad (Altbestand)
+  * ``resolve_live_url`` ruft nur öffentliche Adressen ab, auch nach Umleitungen
 
 Läuft gegen eine isolierte Temp-DB, die echte ``backend/jobradar.db`` wird nie
 angefasst. Ausführen: ``python test_url_safety.py``
 """
+import asyncio
 import json
 import os
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import database
@@ -237,9 +241,59 @@ def test_lesepfad() -> None:
     check("Lesepfad verträgt fehlende Firmen-Website", job["company_website"] is None, detail=str(job))
 
 
+def test_direktlink_nur_oeffentlich() -> None:
+    """Die Prüfung der Direktlinks ruft fremde Adressen ab. Sie darf keinen
+    internen Dienst erreichen, weder direkt noch über eine Umleitung."""
+    import ats_router
+    from job_portals import resolve_live_url
+
+    treffer = []
+
+    class Dienst(BaseHTTPRequestHandler):
+        def do_GET(self):
+            treffer.append(self.path)
+            if self.path == "/umleitung":
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{port}/intern")
+            else:
+                self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_HEAD = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Dienst)
+    port = server.server_port
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    echt_public, echt_ips = ats_router._ip_is_public, ats_router._resolve_host_ips
+    try:
+        r = asyncio.run(resolve_live_url(f"http://127.0.0.1:{port}/intern"))
+        check("Direktlink auf internen Dienst wird verworfen", r == "", detail=r)
+        check("Interner Dienst bekommt keine Anfrage", treffer == [], detail=str(treffer))
+
+        # Ab hier gilt 127.0.0.1 als öffentlich, "localhost" zeigt auf eine private IP.
+        ats_router._ip_is_public = lambda ip: ip == "127.0.0.1" or echt_public(ip)
+        ats_router._resolve_host_ips = lambda host: ["10.0.0.5"]
+        r = asyncio.run(resolve_live_url(f"http://127.0.0.1:{port}/stelle?utm_source=x&id=5"))
+        check("Öffentlicher Direktlink geht durch, ohne Tracking",
+              r == f"http://127.0.0.1:{port}/stelle?id=5", detail=r)
+        treffer.clear()
+        r = asyncio.run(resolve_live_url(f"http://127.0.0.1:{port}/umleitung"))
+        check("Umleitung auf internen Dienst wird verworfen", r == "", detail=r)
+        check("Umleitung wurde wirklich ausgeliefert", "/umleitung" in treffer, detail=str(treffer))
+        check("Ziel der Umleitung bekommt keine Anfrage", "/intern" not in treffer, detail=str(treffer))
+    finally:
+        ats_router._ip_is_public, ats_router._resolve_host_ips = echt_public, echt_ips
+        server.shutdown()
+        server.server_close()
+
+
 def main_() -> None:
     for t in (test_url_safety, test_segmenter, test_segmenter_dedup, test_ats_safe_url, test_normalize_url,
-              test_persist, test_db_cleanup, test_lesepfad):
+              test_persist, test_db_cleanup, test_lesepfad, test_direktlink_nur_oeffentlich):
         try:
             t()
         except Exception as e:  # ein Absturz zählt als Fehlschlag, nicht als Abbruch
