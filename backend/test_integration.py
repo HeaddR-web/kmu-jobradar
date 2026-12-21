@@ -28,6 +28,7 @@ database.DB_PATH = Path(tempfile.mkdtemp(prefix="jobradar_integration_")) / "tes
 os.environ["CREATOR_EMAIL"] = "creator@test.local"
 os.environ["CREATOR_PASSWORD"] = "creator-pw-123"
 
+import main
 import scheduler
 from career_crawler import CareerCrawler
 from discovery_engine import DiscoveryEngine
@@ -233,7 +234,7 @@ async def test_normalfall():
                 "Python Entwickler Backend (m/w/d)", "Datenbankentwickler Python (m/w/d)"}
     check("genau die vier passenden Stellen gespeichert", _stellen(user_id) == erwartet, str(_stellen(user_id)))
     check("Firmen gespeichert, Hotel und Altbestand nicht dabei",
-          _firmen(user_id) == {"Müller IT-Systeme GmbH", "Nordwind Software GmbH", "Job-Portale"},
+          _firmen(user_id) == {"Müller IT-Systeme GmbH", "Nordwind Software GmbH", "KMS Zeitarbeit GmbH"},
           str(_firmen(user_id)))
     check("Hotel wurde nicht besucht", not any("hotel" in u for u in netz.besuchte_seiten))
     check("fremder Bestand unberührt", _stellen(fremd) == {"Alte Stelle"})
@@ -262,6 +263,151 @@ async def test_behalten():
     await _suchlauf(user_id, clear_previous=False)
     check("alte und neue Stellen vorhanden", "Alte Stelle" in _stellen(user_id) and len(_stellen(user_id)) == 5,
           str(_stellen(user_id)))
+
+
+async def test_ohne_treffer():
+    print("\n--- Lauf ohne neue Treffer: Bestand bleibt ---")
+
+    async def keine_stellen(*args, **kwargs):
+        return []
+
+    async def portal_aus(*args, **kwargs):
+        raise RuntimeError("Portal aus")
+
+    mindestwert = scheduler.MIN_SAVE_SCORE
+    for name, portal in (("leer", keine_stellen), ("portal-aus", portal_aus), ("unpassend", None)):
+        netz = Netz().anschliessen()
+        CareerCrawler.discover_jobs = keine_stellen
+        scheduler.fetch_local_inventory = portal or netz.local_inventory
+        scheduler.MIN_SAVE_SCORE = mindestwert if portal else 101  # keine Stelle passt gut genug
+        user_id = _nutzer(f"ohne-{name}@test.local")
+        _altbestand(user_id)
+        meldungen = await _suchlauf(user_id)
+        scheduler.MIN_SAVE_SCORE = mindestwert
+        check(f"{name}: Lauf endet erfolgreich", meldungen[-1].get("step") == "completed")
+        check(f"{name}: alte Stelle samt Firma bleibt", _stellen(user_id) == {"Alte Stelle"}
+              and "Altfirma Software GmbH" in _firmen(user_id), f"{_stellen(user_id)} {_firmen(user_id)}")
+        check(f"{name}: Abschluss sagt, dass der Bestand bleibt",
+              "bisherigen" in meldungen[-1].get("message", ""), meldungen[-1].get("message", ""))
+
+
+async def test_portal_aus_mit_treffern():
+    print("\n--- Portal ausgefallen, Karriereseite liefert: nichts wird gelöscht ---")
+    Netz().anschliessen()
+
+    async def portal_aus(*args, **kwargs):
+        raise RuntimeError("Portal aus")
+
+    scheduler.fetch_local_inventory = portal_aus
+    user_id = _nutzer("portal-aus-treffer@test.local")
+    _altbestand(user_id)
+    meldungen = await _suchlauf(user_id)
+    stellen = _stellen(user_id)
+    check("alte Stelle bleibt, neue kommen dazu", "Alte Stelle" in stellen and len(stellen) > 1, str(stellen))
+    check("Abschluss nennt den Ausfall und den Bestand", "nicht erreichbar" in meldungen[-1].get("message", "")
+          and "bisherigen" in meldungen[-1].get("message", ""), meldungen[-1].get("message", ""))
+
+
+async def test_speichern_scheitert():
+    print("\n--- Speichern scheitert ---")
+    original = scheduler._persist_and_emit_job
+    aufrufe = []
+
+    def immer_kaputt(*args, **kwargs):
+        raise RuntimeError("Testfehler beim Speichern")
+
+    def erster_kaputt(*args, **kwargs):
+        aufrufe.append(1)
+        if len(aufrufe) == 1:
+            raise RuntimeError("Testfehler beim Speichern")
+        return original(*args, **kwargs)
+
+    try:
+        Netz().anschliessen()
+        user_id = _nutzer("speichern-alle@test.local")
+        _altbestand(user_id)
+        scheduler._persist_and_emit_job = immer_kaputt
+        meldungen = await _suchlauf(user_id)
+        check("keine Stelle gespeichert: Bestand bleibt", _stellen(user_id) == {"Alte Stelle"}
+              and "Altfirma Software GmbH" in _firmen(user_id), f"{_stellen(user_id)} {_firmen(user_id)}")
+        check("Abschluss zählt null gespeicherte", (meldungen[-1].get("stats") or {}).get("jobs_saved") == 0)
+
+        user_id = _nutzer("speichern-eine@test.local")
+        _altbestand(user_id)
+        scheduler._persist_and_emit_job = erster_kaputt
+        await _suchlauf(user_id)
+        check("eine Stelle scheitert: die übrigen drei ersetzen den Bestand",
+              len(_stellen(user_id)) == 3 and "Alte Stelle" not in _stellen(user_id), str(_stellen(user_id)))
+    finally:
+        scheduler._persist_and_emit_job = original
+
+
+async def test_arbeitgeber():
+    print("\n--- Echter Arbeitgeber statt Sammeleintrag ---")
+    netz = Netz().anschliessen()
+    original = netz.local_inventory
+
+    async def mit_unbekannt(*args, **kwargs):
+        ohne_firma = _stelle("Python Tester (m/w/d)", "Unbekannt", "Python Tester (m/w/d)\nProfil: Python, SQL, Git.",
+                             "BA-3", "Neuss")
+        return [*await original(*args, **kwargs), ohne_firma]
+
+    scheduler.fetch_local_inventory = mit_unbekannt
+    user_id = _nutzer("arbeitgeber@test.local")
+    await _suchlauf(user_id)
+    liste = {j["title"]: j for j in main.get_jobs(user_id=user_id)}
+    zeitarbeit = liste.get("Softwareentwickler Python (m/w/d)", {})
+    check("Liste zeigt nach dem Neuladen den Arbeitgeber", zeitarbeit.get("company_name") == "KMS Zeitarbeit GmbH",
+          str(zeitarbeit.get("company_name")))
+    check("Zeitarbeit bleibt nach dem Neuladen erkannt", zeitarbeit.get("is_staffing") is True)
+    ohne = liste.get("Python Tester (m/w/d)", {})
+    check("fehlender Arbeitgeber ist als unbekannt sichtbar, Ort stimmt",
+          (ohne.get("company_name"), ohne.get("company_city")) == ("Unbekannt", "Neuss"),
+          f"{ohne.get('company_name')} {ohne.get('company_city')}")
+
+    _altbestand(user_id, "Job-Portale", "", 0.0, 0.0, "Düsseldorf")
+    sammel = _sql("SELECT id FROM companies WHERE user_id = ? AND name = 'Job-Portale'", (user_id,))[0][0]
+    _sql("UPDATE jobs SET company_id = ? WHERE user_id = ? AND title LIKE 'Softwareentwickler%'", (sammel, user_id))
+    await _suchlauf(user_id, clear_previous=False)
+    liste = {j["title"]: j for j in main.get_jobs(user_id=user_id)}
+    check("Altzeile am Sammeleintrag bekommt den echten Arbeitgeber",
+          liste["Softwareentwickler Python (m/w/d)"]["company_name"] == "KMS Zeitarbeit GmbH",
+          liste["Softwareentwickler Python (m/w/d)"]["company_name"])
+
+
+async def test_titel():
+    print("\n--- Titel kommt aus der Quelle ---")
+    netz = Netz().anschliessen()
+    titel = ("(Senior) Backend Entwickler (Python) (m/w/d)", "Referent Python Auswertung", "Fachinformatik Python")
+
+    async def portal(*args, **kwargs):
+        return [_stelle(titel[0], "Alpha GmbH", f"{titel[0]}\nPython, SQL, Git.", "BA-1", "Düsseldorf"),
+                _stelle(titel[1], "Beta GmbH", f"{titel[1]}\nBerufsbezeichnung: Softwareentwickler/in\nPython, SQL, Git.",
+                        "BA-2", "Düsseldorf"),
+                # Der Text nennt den Titel nicht, hier zählt allein die Quelle
+                _stelle(titel[2], "Gamma GmbH", "Verstärkung gesucht\nPython, SQL, Git.", "BA-3", "Düsseldorf")]
+
+    async def seiten(start_url, max_depth=2, max_pages=30):
+        if "mueller-it.de" not in start_url:
+            return []
+        return [("Dein Profil\nPython, SQL und Git bringst du mit.", "https://mueller-it.de/jobs/ohne-titel")]
+
+    scheduler.fetch_local_inventory = portal
+    netz.discover_jobs = CareerCrawler.discover_jobs = seiten
+    user_id = _nutzer("titel@test.local")
+    meldungen = await _suchlauf(user_id)
+    erwartet = {*titel, "Stellenausschreibung"}
+    check("Titel vollständig, keine Überschrift, kein Eckdatum", _stellen(user_id) == erwartet, str(_stellen(user_id)))
+    live = {m["job"]["title"] for m in meldungen if m.get("type") == "job_scored"}
+    check("Live-Meldung trägt dieselben Titel", live == erwartet, str(live))
+
+    # Ein Bestand aus der alten Fassung heilt beim Speichern des Profils.
+    _sql("UPDATE jobs SET title = 'Senior) Backend Entwickler (Python) (m/w/d' WHERE user_id = ? AND url LIKE '%BA-1'",
+         (user_id,))
+    _sql("UPDATE jobs SET title = 'Berufsbezeichnung: Softwareentwickler/in' WHERE user_id = ? AND url LIKE '%BA-2'",
+         (user_id,))
+    await main.recalculate_all_job_scores({"skills": ["Python"], "target_roles": ["Python"]}, user_id)
+    check("Neuberechnung repariert alte Titel", _stellen(user_id) == erwartet, str(_stellen(user_id)))
 
 
 async def _unbrauchbarer_ort(name, city, stichwort, ortsdienst_fehler=None):
@@ -461,7 +607,6 @@ async def test_auswahl():
 async def test_endpunkt():
     print("\n--- /api/onboarding ---")
     import auth
-    import main
     Netz().anschliessen()
     user_id = _nutzer("endpunkt@test.local")
     gestartet = []
@@ -496,7 +641,8 @@ async def test_endpunkt():
 
 async def main_test():
     run_migrations()
-    for test in (test_normalfall, test_behalten, test_unbrauchbarer_ort, test_teilweise_bekannt,
+    for test in (test_normalfall, test_behalten, test_ohne_treffer, test_portal_aus_mit_treffern, test_speichern_scheitert, test_arbeitgeber,
+                 test_titel, test_unbrauchbarer_ort, test_teilweise_bekannt,
                  test_firmen_reserve, test_abbruch, test_direktlink, test_stoerungen,
                  test_auswahl, test_endpunkt):
         await test()

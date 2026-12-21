@@ -24,7 +24,8 @@ from career_crawler import CareerCrawler
 from matching_engine import MatchingEngine
 from job_portals import fetch_portal_jobs, fetch_local_inventory, extract_unique_companies, resolve_live_url
 from berufsfeld_map import map_profession_to_berufsfelder
-from matching_engine import JobThesaurus, is_staffing_agency, is_aggregator_url
+from matching_engine import UNKNOWN_EMPLOYER, JobThesaurus, is_staffing_agency, is_aggregator_url
+from job_title import choose_title, title_from_text
 from pipeline_validator import run_post_pipeline_validation
 from search_location import SearchLocation, SearchLocationError, locate_search_cities
 from url_safety import is_safe_http_url
@@ -254,7 +255,9 @@ def _persist_and_emit_job(cursor, job: Dict, evaluation, user_id: int) -> Dict:
         INSERT INTO jobs (user_id, company_id, title, raw_text, parsed_json, fit_score, matching_reasons, url, status, published_date, expires_at, salary_min, salary_max, source_count, source)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id, url) DO UPDATE SET
+            company_id = excluded.company_id,
             title = excluded.title,
+            raw_text = excluded.raw_text,
             fit_score = excluded.fit_score,
             matching_reasons = excluded.matching_reasons,
             parsed_json = excluded.parsed_json,
@@ -371,17 +374,21 @@ def _select_employers(companies: List[Dict], cities: List[str], direction: str) 
     return sorted(kept, key=lambda c: _company_relevance(c["name"], direction), reverse=True)
 
 
-def _insert_company(cursor, user_id: int, name: str, domain: str, street: str = "", city: str = "",
-                    postcode: str = "", latitude: float = 0.0, longitude: float = 0.0) -> None:
-    cursor.execute(
-        "INSERT OR IGNORE INTO companies (user_id, name, domain, street, city, postcode, latitude, longitude) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (user_id, name, domain, street, city, postcode, latitude, longitude))
-
-
-def _find_company_id(cursor, user_id: int, name: str) -> Optional[int]:
-    row = cursor.execute("SELECT id FROM companies WHERE name = ? AND user_id = ?", (name, user_id)).fetchone()
-    return row[0] if row else None
+def _store_company(cursor, user_id: int, name: str, domain: str = "", street: str = "", city: str = "",
+                   postcode: str = "", latitude: float = 0.0, longitude: float = 0.0) -> int:
+    """Legt die Firma an oder ergänzt bei einer bekannten die noch leeren Angaben. Gibt die ID zurück."""
+    cursor.execute("""
+        INSERT INTO companies (user_id, name, domain, street, city, postcode, latitude, longitude)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, name) DO UPDATE SET
+            domain = COALESCE(NULLIF(domain, ''), excluded.domain),
+            street = COALESCE(NULLIF(street, ''), excluded.street),
+            city = COALESCE(NULLIF(city, ''), excluded.city),
+            postcode = COALESCE(NULLIF(postcode, ''), excluded.postcode),
+            latitude = COALESCE(NULLIF(latitude, 0), excluded.latitude),
+            longitude = COALESCE(NULLIF(longitude, 0), excluded.longitude)
+    """, (user_id, name, domain, street, city, postcode, latitude, longitude))
+    return cursor.execute("SELECT id FROM companies WHERE user_id = ? AND name = ?", (user_id, name)).fetchone()[0]
 
 
 async def _gather_within_budget(tasks: List[asyncio.Task], budget_s: Optional[float], label: str) -> List[Dict]:
@@ -438,6 +445,7 @@ class ResearchRun:
 
         self.locations: List[SearchLocation] = []
         self.cities: List[str] = []
+        self.companies: Dict[str, Dict] = {}  # Firmen dieses Laufs, gespeichert werden sie erst in _save
         self.background_tasks: List[asyncio.Task] = []
         self.portals_failed = False
 
@@ -451,7 +459,8 @@ class ResearchRun:
 
         employers = _select_employers(await self._discover_companies(), self.cities, self.direction)
         companies = await self._resolve_domains(employers[:MAX_COMPANIES])
-        self._store_companies(companies)
+        for company in companies:
+            self._remember_company(company["name"], company["website"], company)
         await self._report("resolving_complete", 45,
                            f"{len(companies)} Webpräsenzen verifiziert und zum Crawlen freigegeben!")
 
@@ -464,7 +473,7 @@ class ResearchRun:
         evaluated = await self._evaluate(candidates, profile, reference)
         saved = await self._save(evaluated)
 
-        await self._finish({
+        await self._finish(saved, {
             "companies": len(employers),
             "inventory": len(unique_jobs),
             "jobs_evaluated": len(candidates),
@@ -555,27 +564,14 @@ class ResearchRun:
         await asyncio.gather(*self._spawn(resolve(i, c) for i, c in enumerate(companies, 1)))
         return [c for c in companies if c["website"]]
 
-    def _store_companies(self, companies: List[Dict]) -> None:
-        """Ersetzt den bisherigen Bestand des Nutzers durch die neuen Firmen.
-
-        Löschen und Neueintrag laufen in einer Transaktion: scheitert vorher etwas,
-        bleibt alles da. Mit ``clear_previous=False`` kommen die Firmen nur dazu.
-        """
-        conn = get_db_connection()
-        try:
-            cursor = conn.cursor()
-            if self.criteria.get("clear_previous", True):
-                cursor.execute("DELETE FROM jobs WHERE user_id = ?", (self.user_id,))
-                cursor.execute("DELETE FROM companies WHERE user_id = ?", (self.user_id,))
-            for c in companies:
-                try:
-                    _insert_company(cursor, self.user_id, c["name"], c["website"], c["street"], c["city"],
-                                    c["postcode"], c["latitude"], c["longitude"])
-                except Exception as e:
-                    print(f"[Scheduler DB Error] {e}")
-            conn.commit()
-        finally:
-            conn.close()
+    def _remember_company(self, name: str, domain: str, address: Optional[Dict] = None) -> None:
+        """Merkt eine Firma für das Speichern vor. Ohne Adresse gilt der Suchort."""
+        address = address or {"city": self.cities[0]}
+        self.companies[name] = {
+            "domain": domain,
+            **{field: address.get(field) or "" for field in ("street", "city", "postcode")},
+            **{field: address.get(field) or 0.0 for field in ("latitude", "longitude")},
+        }
 
     # --- Stellen einsammeln ------------------------------------------------------
 
@@ -606,21 +602,13 @@ class ResearchRun:
         enriched = await self._crawl_portal_employers(portal_raw, companies)
         return crawled + enriched + portal_jobs
 
-    def _to_portal_jobs(self, raw_jobs: List[Dict]) -> List[Dict]:
-        """Hängt Portal-Stellen an den Sammeleintrag „Job-Portale“ des Nutzers.
-
-        ``company_name`` bleibt der echte Arbeitgeber, daran erkennt die
-        Dubletten-Prüfung gleiche Stellen.
-        """
-        company_id = self._register_company("Job-Portale", "")
-        if company_id is None:
-            print("[Scheduler] Warnung: Eintrag 'Job-Portale' nicht lesbar, überspringe Portal-Stellen.")
-            return []
+    @staticmethod
+    def _to_portal_jobs(raw_jobs: List[Dict]) -> List[Dict]:
+        """Portal-Stellen im selben Format wie die von den Karriereseiten."""
         return [
             {
-                "company_id": company_id,
-                "company_name": j.get("company_name", ""),
-                "title": j["title"],
+                "company_name": (j.get("company_name") or "").strip() or UNKNOWN_EMPLOYER,
+                "title": choose_title(j["title"], j["raw_text"]),
                 "raw_text": j["raw_text"],
                 "url": j["url"],
                 "ba_url": j.get("ba_url", ""),
@@ -647,42 +635,23 @@ class ResearchRun:
                 if not domain or domain.lower() in visited:
                     return []
                 visited.add(domain.lower())
-                self._register_company(name, domain)
+                self._remember_company(name, domain)
                 return await self._crawl_career_page(name, domain, max_pages=25)
 
         return await _gather_within_budget(
             self._spawn(crawl(name) for name in ba_company_names[:CAREER_ENRICH_MAX]),
             PORTAL_FETCH_BUDGET_S, "Karriereseiten der Portal-Arbeitgeber")
 
-    def _register_company(self, name: str, domain: str) -> Optional[int]:
-        conn = get_db_connection()
-        try:
-            cursor = conn.cursor()
-            _insert_company(cursor, self.user_id, name, domain, city=self.cities[0])
-            conn.commit()
-            return _find_company_id(cursor, self.user_id, name)
-        finally:
-            conn.close()
-
     async def _crawl_career_page(self, name: str, url: str, max_pages: int) -> List[Dict]:
         """Passende Stellen einer Firma. Fehler und Zeitüberschreitung kosten nur diese Firma."""
-        conn = get_db_connection()
-        try:
-            company_id = _find_company_id(conn.cursor(), self.user_id, name)
-        finally:
-            conn.close()
-        if company_id is None:
-            return []
-
         try:
             segments = await asyncio.wait_for(
                 CareerCrawler.discover_jobs(url, max_depth=2, max_pages=max_pages),
                 timeout=COMPANY_CRAWL_BUDGET_S)
             return [
                 {
-                    "company_id": company_id,
                     "company_name": name,
-                    "title": _title_from_text(text),
+                    "title": title_from_text(text),
                     "raw_text": text,
                     # Fehlerhafte Seitendaten liefern statt der Adresse auch mal ein Objekt
                     "url": job_url if isinstance(job_url, str) and job_url else url,
@@ -786,23 +755,38 @@ class ResearchRun:
 
         return await asyncio.gather(*self._spawn(evaluate(j) for j in jobs))
 
+    @property
+    def replaces_previous(self) -> bool:
+        """Ein Lauf ohne Bundesagentur ist unvollständig und ergänzt den Bestand nur."""
+        return self.criteria.get("clear_previous", True) and not self.portals_failed
+
     async def _save(self, evaluated: List[Tuple[Dict, Any]]) -> int:
-        """Speichert passende Stellen und meldet jede sofort ans Dashboard. Gibt die Anzahl zurück."""
-        to_save = [job for job, ev in evaluated if _is_worth_saving(ev)]
+        """Speichert passende Stellen und meldet jede sofort ans Dashboard. Gibt die Anzahl zurück.
+
+        Der bisherige Bestand weicht erst, wenn dieser Lauf Ersatz hat: Löschen, Firmen und die
+        ersten neuen Stellen stehen in einer Transaktion. Ohne eine einzige gespeicherte Stelle
+        wird alles zurückgerollt, dann kommen nur die gefundenen Firmen als Reserve dazu.
+        """
+        to_save = [(job, ev) for job, ev in evaluated if _is_worth_saving(ev)]
         if to_save:
             await self._report("matching", 80, "Prüfe Job-Links…")
-            await _resolve_direct_urls(to_save)
+            await _resolve_direct_urls([job for job, _ in to_save])
 
         saved = since_commit = 0
         conn = get_db_connection()
         try:
             cursor = conn.cursor()
-            for i, (job, evaluation) in enumerate(evaluated, 1):
-                if not _is_worth_saving(evaluation):
-                    continue
-                await self._report("matching", int(80 + i / len(evaluated) * 18),
+            if self.replaces_previous:
+                cursor.execute("DELETE FROM jobs WHERE user_id = ?", (self.user_id,))
+                cursor.execute("DELETE FROM companies WHERE user_id = ?", (self.user_id,))
+            self._store_companies(cursor)
+            for i, (job, evaluation) in enumerate(to_save, 1):
+                await self._report("matching", int(80 + i / len(to_save) * 18),
                                    f"Speichere: {job['title'][:40]} ({evaluation.fit_score}%)")
                 try:
+                    evaluation.title = job["title"]  # die Quelle kennt den Titel besser als die Bewertung
+                    job["company_id"] = _store_company(cursor, self.user_id, job["company_name"],
+                                                       city=job.get("job_city") or self.cities[0])
                     event = _persist_and_emit_job(cursor, job, evaluation, self.user_id)
                     saved += 1
                     since_commit += 1
@@ -814,6 +798,9 @@ class ResearchRun:
                     await self.send({**event, "task_id": self.task_id})
                 except Exception as e:
                     print(f"[Scheduler DB Error - Jobs Save] {e}")
+            if not saved:
+                conn.rollback()
+                self._store_companies(cursor)
             conn.commit()
         finally:
             conn.close()
@@ -821,22 +808,26 @@ class ResearchRun:
               f"{len(evaluated) - len(to_save)} unpassende (<{MIN_SAVE_SCORE}%) verworfen.")
         return saved
 
-    async def _finish(self, stats: Dict) -> None:
+    def _store_companies(self, cursor) -> None:
+        for name, details in self.companies.items():
+            _store_company(cursor, self.user_id, name, **details)
+
+    async def _finish(self, saved: int, stats: Dict) -> None:
         """Prüft den Bestand und schickt die Trichter-Zahlen für den Abschlussbericht."""
         validation = run_post_pipeline_validation(self.user_id)
         if validation["warnings"]:
             for warning in validation["warnings"]:
                 print(f"[Validator] {warning}")
             await self._report("quality_warning", 100, "Qualitätswarnung: " + " | ".join(validation["warnings"]))
-        await self._report("completed", 100,
-                           f"Deep-Research abgeschlossen! {validation['job_count']} Stellen im Dashboard.",
+        count = validation["job_count"]
+        message = f"Deep-Research abgeschlossen! {count} Stellen im Dashboard."
+        if not saved and count:
+            message = f"Keine neuen passenden Stellen gefunden. Deine bisherigen Stellen ({count}) bleiben erhalten."
+        elif self.portals_failed and count > saved:
+            message = (f"Die Bundesagentur war nicht erreichbar. {saved} Stellen von Karriereseiten sind da, "
+                       f"deine bisherigen bleiben erhalten.")
+        await self._report("completed", 100, message,
                            stats={**stats, "job_count": validation["job_count"], "min_score": MIN_SAVE_SCORE})
-
-
-def _title_from_text(text: str) -> str:
-    """Erste nicht leere Zeile der Anzeige, sofern sie nach einem Titel aussieht."""
-    first = next((line.strip() for line in text.split("\n") if line.strip()), "")
-    return first if len(first) > 3 else "Stellenausschreibung"
 
 
 def _similarity(job: Dict, reference: str) -> float:

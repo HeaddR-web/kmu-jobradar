@@ -8,7 +8,8 @@ from urllib.parse import quote, urlsplit, urlunsplit, parse_qsl, urlencode
 import httpx
 
 from ats_router import make_guarded_client
-from matching_engine import is_aggregator_url, is_trusted_ats_url
+from job_title import NO_TITLE
+from matching_engine import UNKNOWN_EMPLOYER, is_aggregator_url, is_trusted_ats_url
 
 logger = logging.getLogger(__name__)
 
@@ -152,9 +153,9 @@ class BundesagenturClient:
     def _parse_stellenangebot(cls, s: Dict, fallback_city: str) -> Dict:
         """Wandelt einen Eintrag der ``ergebnisliste`` in das interne Job-Dict."""
         ref_nr = s.get("referenznummer") or ""
-        titel = s.get("stellenangebotsTitel") or "Stellenangebot"
-        arbeitgeber = s.get("firma") or "Unbekannt"
+        arbeitgeber = s.get("firma") or UNKNOWN_EMPLOYER
         beruf = s.get("hauptberuf") or ""  # Normierter Berufsname der BA
+        titel = s.get("stellenangebotsTitel") or beruf or NO_TITLE
 
         adresse = ((s.get("stellenlokationen") or [{}])[0].get("adresse")) or {}
         # "BADEN_WUERTTEMBERG" -> "Baden-Württemberg"

@@ -47,6 +47,7 @@ from database import get_db, get_db_connection
 from migrations import run_migrations
 from cv_parser import CVParser
 from scheduler import task_manager
+from job_title import choose_title
 from matching_engine import parse_locations, is_staffing_agency
 from search_location import SearchLocationError, locate_search_cities
 from url_safety import is_safe_http_url
@@ -653,6 +654,7 @@ async def recalculate_all_job_scores(user_profile: dict, user_id: int):
         for job in jobs:
             try:
                 evaluation = await MatchingEngine.evaluate_fit_with_llm(job["raw_text"], user_profile)
+                evaluation.title = choose_title(job["title"], job["raw_text"])
             except Exception as e:
                 print(f"[Recalculate] Job {job['id']} übersprungen: {e}")
                 continue
@@ -661,7 +663,7 @@ async def recalculate_all_job_scores(user_profile: dict, user_id: int):
                 SET title = ?, fit_score = ?, matching_reasons = ?, parsed_json = ?
                 WHERE id = ? AND user_id = ?
             """, (
-                evaluation.title if evaluation.title else job["title"],
+                evaluation.title,
                 evaluation.fit_score,
                 json.dumps({"pros": evaluation.pros, "cons": evaluation.cons, "red_flags": evaluation.red_flags}, ensure_ascii=False),
                 json.dumps(evaluation.dict(), ensure_ascii=False),

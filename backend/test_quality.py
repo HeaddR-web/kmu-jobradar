@@ -60,6 +60,12 @@ def test_dom_section_headers():
         else:
             ok(f'"{header}" korrekt gefiltert')
 
+    # Ganze Seite als eine Anzeige: der Titel steht oft im <header>, der sonst verworfen wird
+    absatz = '<p>Aufgaben, Anforderungen und Benefits findest du hier ausführlich beschrieben.</p>' * 5
+    seite = f'<html><body><header><h1>Systemadministrator (m/w/d)</h1></header><h2>Dein Profil</h2>{absatz}</body></html>'
+    erste = [b[0].split('\n')[0] for b in DOMSegmenter.segment_html(seite, 'https://example.com')]
+    (ok if erste == ['Systemadministrator (m/w/d)'] else fail)(f'Titel aus dem Seitenkopf: {erste}')
+
     # Echter Jobtitel soll durchkommen — genug Inhalt für MIN_BLOCK_LENGTH=250
     html_real = '''<html><body>
       <div>
@@ -222,6 +228,15 @@ def test_deduplication():
         ok('Verschiedene Firmen, gleicher Titel: kein Dedup (korrekt)')
     else:
         fail(f'Verschiedene Firmen fälschlich dedupliziert: {len(r_df)} Jobs')
+
+    # Unbekannte Firma oder Platzhalter-Titel beweisen keine Gleichheit
+    for firma, titel in (('Unbekannt', 'Data Analyst (m/w/d)'), ('Alpha GmbH', 'Stellenausschreibung')):
+        paar = [
+            {'title': titel, 'raw_text': 'Dashboards bauen, SQL und Tableau.', 'url': 'https://d.de/1', 'company_name': firma},
+            {'title': titel, 'raw_text': 'Lager leiten, Stapler fahren, Schichtplan.', 'url': 'https://d.de/2', 'company_name': firma},
+        ]
+        anzahl = len(MatchingEngine.deduplicate_jobs(paar))
+        (ok if anzahl == 2 else fail)(f'{firma} / {titel}: {anzahl} von 2 verschiedenen Stellen bleiben')
 
     # Leere Titel crashen nicht
     jobs2 = [
@@ -432,15 +447,34 @@ async def test_kein_gemini_weg():
 # ============================================================
 def test_titel_klammer():
     """Regression: "(m/w/d)" am Titelende verlor früher die schließende Klammer."""
-    print('\n--- Titel mit Klammer am Ende ---')
-    from matching_engine import MatchingEngine
+    print('\n--- Titel aus dem Anzeigentext ---')
+    from job_title import title_from_text
     faelle = {
         "Python Entwickler (m/w/d)\nText": "Python Entwickler (m/w/d)",
         "* Python Entwickler (m/w/d) *\nText": "Python Entwickler (m/w/d)",
         "Senior Berater\nText": "Senior Berater",
+        "(Senior) Backend Entwickler (Python) (m/w/d)\nText": "(Senior) Backend Entwickler (Python) (m/w/d)",
+        "[Remote] Entwickler (m/w/d)\nText": "[Remote] Entwickler (m/w/d)",
+        "(Python Entwickler)\nText": "Python Entwickler",
+        "Python Entwickler (m/w/d\nText": "Python Entwickler (m/w/d)",
+        # Überschriften und Eckdaten sind kein Titel
+        "Dein Profil\nPython Entwickler (m/w/d)": "Python Entwickler (m/w/d)",
+        "Das bringst du mit:\nPython": "Stellenausschreibung",
+        "Deine Aufgaben als Entwickler\nPython": "Stellenausschreibung",
+        "Küchenhilfe\nDeine Aufgaben\nDu unterstützt den Küchenmanager": "Küchenhilfe",
+        "• Arbeitsort: Berlin\nText zur Stelle": "Text zur Stelle",
+        "Initiativbewerbung (m/w/d)\nDeine Aufgaben": "Stellenausschreibung",
+        "Koch\nDeine Aufgaben\nDu unterstützt den Küchenmanager": "Koch",
+        "Profil Manager Stahlbau\nText": "Profil Manager Stahlbau",
+        "Aufgaben\nBerufsbezeichnung: Softwareentwickler/in": "Stellenausschreibung",
+        # Steht direkt danach der Ort oder Arbeitgeber, ist die erste Zeile der Titel aus der Quelle
+        "Data Scientist\nOrt: Berlin\nDu arbeitest mit Entwicklern": "Data Scientist",
+        # Echte Titel, die nur so anfangen wie eine Überschrift
+        "Profilschleifer (m/w/d)\nText": "Profilschleifer (m/w/d)",
+        "Benefits Manager (m/w/d)\nText": "Benefits Manager (m/w/d)",
     }
     for text, soll in faelle.items():
-        ist = MatchingEngine._extract_title_from_text(text)
+        ist = title_from_text(text)
         (ok if ist == soll else fail)(f'Titel {ist!r}, erwartet {soll!r}')
 
 

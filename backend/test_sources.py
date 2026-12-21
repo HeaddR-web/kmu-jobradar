@@ -561,7 +561,8 @@ def test_ba_felder():
         ok('Ablauf zählt ab der letzten Änderung')
     else:
         fail(f'Ablauf falsch: {voll["expires_at"]}')
-    if leer["job_city"] == "" and leer["company_name"] == "Unbekannt" and "Vertrag" not in leer["raw_text"]:
+    if leer["job_city"] == "" and leer["company_name"] == "Unbekannt" and "Vertrag" not in leer["raw_text"] \
+            and leer["title"] == "Stellenausschreibung":
         ok('fehlende Angaben sind kein Fehler')
     else:
         fail(f'lückenhafter Eintrag: {leer}')

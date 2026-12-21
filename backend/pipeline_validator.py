@@ -4,14 +4,7 @@ Wird nach jedem Suchlauf vom Scheduler aufgerufen und in Tests verwendet.
 """
 from collections import Counter
 from database import get_db
-
-
-SECTION_HEADERS = {
-    'aufgaben', 'profil', 'wir bieten', 'initiativbewerbung',
-    'anforderungen', 'deine aufgaben', 'ihre aufgaben', 'dein profil',
-    'verantwortungsbereich', 'deine rolle', 'ihre aufgaben', 'das bringst du mit',
-    'das bieten wir', 'deine qualifikationen', 'was wir bieten',
-}
+from job_title import is_section_header
 
 
 def validate_pipeline_results(jobs: list) -> list[str]:
@@ -24,7 +17,7 @@ def validate_pipeline_results(jobs: list) -> list[str]:
     if not jobs:
         return ['Keine Jobs gefunden']
 
-    bad_titles = [j for j in jobs if j.get('title', '').lower().strip() in SECTION_HEADERS]
+    bad_titles = [j for j in jobs if is_section_header(j.get('title', ''))]
     if bad_titles:
         warnings.append(
             f'{len(bad_titles)} Jobs mit Abschnittsüberschriften als Titel: '

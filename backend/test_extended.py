@@ -8,6 +8,7 @@ import asyncio
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from job_title import title_from_text
 from matching_engine import MatchingEngine, JobThesaurus
 from dom_segmenter import DOMSegmenter
 from domain_resolver import DomainResolver
@@ -138,16 +139,16 @@ def test_deduplication_edge_cases():
 def test_title_extraction():
     print("\n[5] Jobtitel-Extraktion Grenzfaelle...")
     try:
-        t1 = MatchingEngine._extract_title_from_text("Python Developer (m/w/d)\nAufgaben: ...")
+        t1 = title_from_text("Python Developer (m/w/d)\nAufgaben: ...")
         check("Titel mit (m/w/d) erkannt", "m/w/d" in t1 or "python" in t1.lower(), t1)
 
-        t2 = MatchingEngine._extract_title_from_text("")
+        t2 = title_from_text("")
         check("Leerer Text -> kein Crash, gibt String zurueck", isinstance(t2, str), type(t2))
 
-        t3 = MatchingEngine._extract_title_from_text("\n\n\n   \n")  # Nur Whitespace
+        t3 = title_from_text("\n\n\n   \n")  # Nur Whitespace
         check("Nur Whitespace -> kein Crash", isinstance(t3, str), type(t3))
 
-        t4 = MatchingEngine._extract_title_from_text("a" * 200)  # Sehr langer einzeiliger Text
+        t4 = title_from_text("a" * 200)  # Sehr langer einzeiliger Text
         check("Sehr langer Text -> Fallback-Titel", isinstance(t4, str), type(t4))
     except Exception as e:
         print(f"   [FAIL] Exception: {e}")

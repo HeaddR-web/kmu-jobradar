@@ -18,9 +18,13 @@ from urllib.parse import urlparse
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity as _sklearn_cosine
 
+from job_title import NO_TITLE, title_from_text
 from url_safety import safe_http_url
 
 logger = logging.getLogger(__name__)
+
+# Firmenname für Stellen, deren Quelle keinen Arbeitgeber nennt
+UNKNOWN_EMPLOYER = "Unbekannt"
 
 
 # Bekannte Aggregator-/Pay-to-play-Portale (R4/AE1): als Quelle ausgeschlossen.
@@ -378,9 +382,8 @@ class MatchingEngine:
             url_deduped.append(job)
 
         # Stufe 2: Hard-Dedup — LinkedIn-Muster: Gleiche Firma + gleicher Titel = immer Duplikat.
-        # Wichtig: Portal-Jobs (Bundesagentur) teilen sich eine company_id ("Job-Portale").
-        # Deshalb: wenn company_name vorhanden → als Key nutzen, nicht company_id.
-        # Crawled-Jobs haben keine company_name → nutzen company_id (eindeutig pro Firma).
+        # Ohne Firmenname zählt die company_id. Unbekannte Firma oder fehlender Titel beweisen
+        # keine Gleichheit, solche Stellen vergleicht erst Stufe 3 über den Text.
         def _norm_company(c: str) -> str:
             c = re.sub(r'\b(gmbh|ag|kg|co|inc|ltd|mbh|se|ev|plc)\b', '', (c or '').lower())
             return re.sub(r'[^a-z0-9äöü]', '', c)[:25]
@@ -392,7 +395,9 @@ class MatchingEngine:
             nt = _norm_title(job.get("title") or "")
             cname = job.get("company_name") or ""
             cid   = job.get("company_id")
-            if cname and nt:
+            if cname == UNKNOWN_EMPLOYER or job.get("title") == NO_TITLE:
+                key = None
+            elif cname and nt:
                 key = ("name", _norm_company(cname), nt)
             elif cid and nt:
                 key = ("id", cid, nt)
@@ -536,53 +541,6 @@ class MatchingEngine:
         if city and city.lower() not in text.lower():
             text = f"{text}\nArbeitsort: {city}"
         return cls._rule_based_matching(text, user_profile)
-
-    @staticmethod
-    def _titel_saeubern(zeile: str) -> str:
-        """Entfernt Aufzählungszeichen am Rand, ohne ein "(m/w/d)" am Ende anzuschneiden."""
-        titel = zeile.strip(" -*#•[]()")
-        if titel.count("(") > titel.count(")"):
-            titel += ")"
-        return titel
-
-    @classmethod
-    def _extract_title_from_text(cls, job_text: str) -> str:
-        """
-        Extrahiert den wahrscheinlichsten Jobtitel aus dem Rohtext einer Stellenanzeige.
-        Sucht nach Gender-Markierungen und bekannten Rollen-Keywords.
-        """
-        lines = [line.strip() for line in job_text.split("\n") if line.strip()]
-
-        gender_markers = ["(m/w/d)", "(gn)", "(m/w/x)", "(w/m/d)", "(m/f/d)", "/w/d", "/m/d"]
-        role_keywords = [
-            "entwickler", "developer", "ingenieur", "engineer", "berater", "consultant",
-            "manager", "administrator", "admin", "spezialist", "specialist", "expert",
-            "architekt", "architect", "praktikant", "student", "ausbildung", "trainee",
-            "fachkraft", "mitarbeiter", "lead", "senior", "junior", "head of",
-        ]
-
-        # 1. Suche nach Zeilen mit Gender-Markierungen (sehr starkes Indiz für einen Jobtitel)
-        for line in lines[:15]:
-            if any(marker in line.lower() for marker in gender_markers):
-                clean_line = cls._titel_saeubern(line)
-                if 5 < len(clean_line) < 120:
-                    return clean_line
-
-        # 2. Suche nach Zeilen mit bekannten Job-Keywords
-        for line in lines[:15]:
-            if any(keyword in line.lower() for keyword in role_keywords):
-                clean_line = cls._titel_saeubern(line)
-                if 5 < len(clean_line) < 100:
-                    return clean_line
-
-        # 3. Fallback auf die erste aussagekräftige Zeile
-        if lines:
-            for line in lines[:5]:
-                clean_line = cls._titel_saeubern(line)
-                if 5 < len(clean_line) < 80:
-                    return clean_line
-
-        return "Stellenausschreibung"
 
     @classmethod
     def _rule_based_matching(cls, job_text: str, user_profile: Dict) -> JobFitEvaluation:
@@ -773,7 +731,7 @@ class MatchingEngine:
         cv_adjustments = list(missing_skills[:3])
 
         # Raten des Titels im Fallback mit hoher Präzision
-        title_fallback = cls._extract_title_from_text(job_text)
+        title_fallback = title_from_text(job_text)
 
         return JobFitEvaluation(
             title=title_fallback,

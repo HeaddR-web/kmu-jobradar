@@ -5,6 +5,7 @@ from typing import List, Set, Tuple
 
 from bs4 import BeautifulSoup, Tag
 
+from job_title import is_section_header
 from url_safety import safe_http_url
 
 logger = logging.getLogger(__name__)
@@ -20,16 +21,6 @@ class DOMSegmenter:
         "referenzen", "partner", "impressum", "kontakt", "leistungen", "projekte",
         "über uns", "blog", "portfolio", "vision", "kunden", "news", "historie", "events",
         "case study", "cookies", "datenschutz", "about us", "team",
-    ]
-
-    # Reine Abschnittsüberschriften die kein Jobtitel sind
-    SECTION_HEADERS: List[str] = [
-        "deine aufgaben", "ihre aufgaben", "aufgaben", "dein profil", "ihr profil",
-        "profil", "wir bieten", "das bieten wir", "anforderungen", "qualifikationen",
-        "voraussetzungen", "benefits", "dein verantwortungsbereich", "verantwortungsbereich",
-        "initiativbewerbung", "über uns", "das bringst du mit", "was wir bieten",
-        "was du mitbringst", "stellenbeschreibung", "aufgabenbereich",
-        "deine rolle", "ihre rolle", "unsere benefits", "deine benefits",
     ]
 
     MIN_BLOCK_LENGTH: int = 250
@@ -230,6 +221,8 @@ class DOMSegmenter:
             return next_blocks
 
         soup = BeautifulSoup(html, 'html.parser')
+        page_heading = soup.find("h1")
+        page_title = " ".join(page_heading.get_text().split()) if page_heading else ""
         cls.clean_html(soup)
 
         job_blocks: List[Tuple[str, str]] = []
@@ -266,8 +259,7 @@ class DOMSegmenter:
                     heading_clean = " ".join(heading_text.split())
 
                     # Abschnittsüberschriften als Jobtitel ablehnen
-                    heading_lower = heading_clean.lower()
-                    if any(sh == heading_lower or heading_lower.startswith(sh) for sh in cls.SECTION_HEADERS):
+                    if is_section_header(heading_clean):
                         continue
 
                     for child in container.find_all(["div", "section", "article", "li"]):
@@ -297,11 +289,11 @@ class DOMSegmenter:
                     cleaned_lines.append(line_clean)
             page_text_clean = "\n".join(cleaned_lines)
             if any(kw in page_text_clean.lower() for kw in cls.JOB_KEYWORDS) and len(page_text_clean) > 200:
-                headings = soup.find_all(["h1", "h2", "h3", "h4"])
-                if headings:
-                    heading_clean = " ".join(headings[0].get_text().split())
-                    if heading_clean and not page_text_clean.startswith(heading_clean):
-                        page_text_clean = f"{heading_clean}\n{page_text_clean}"
+                headings = [page_title, *(" ".join(h.get_text().split())
+                                          for h in soup.find_all(["h1", "h2", "h3", "h4"]))]
+                heading_clean = next((h for h in headings if h and not is_section_header(h)), "")
+                if heading_clean and not page_text_clean.startswith(heading_clean):
+                    page_text_clean = f"{heading_clean}\n{page_text_clean}"
                 job_blocks.append((page_text_clean, ""))
 
         return job_blocks
