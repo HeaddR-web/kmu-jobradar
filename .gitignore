@@ -34,3 +34,8 @@ radar-persoenlich/
 
 # macOS-Finder-Metadaten
 .DS_Store
+
+# Ergebnisse der Prüfwerkzeuge
+.coverage
+.mypy_cache/
+.ruff_cache/

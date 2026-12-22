@@ -2,9 +2,7 @@ import asyncio
 import logging
 import random
 import socket
-import urllib.parse
-from typing import List, Optional
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import parse_qs, quote_plus, urlparse
 
 import httpx
 import jellyfish
@@ -14,14 +12,14 @@ logger = logging.getLogger(__name__)
 
 
 class DomainResolver:
-    CAREER_KEYWORDS: List[str] = [
+    CAREER_KEYWORDS: list[str] = [
         "karriere", "jobs", "arbeiten", "career", "openings",
         "stellen", "vacancies", "team",
     ]
 
     # Rotierende User-Agents: ein fixer UA über 60 parallele Requests lässt DuckDuckGo
     # sofort blocken (leere Exceptions / Timeouts).
-    USER_AGENTS: List[str] = [
+    USER_AGENTS: list[str] = [
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36",
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.5 Safari/605.1.15",
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36",
@@ -39,10 +37,10 @@ class DomainResolver:
             loop = asyncio.get_running_loop()
             await loop.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
             return True
-        except Exception:
+        except (OSError, UnicodeError):  # UnicodeError: Name passt nicht in ein DNS-Label
             return False
 
-    LEGAL_SUFFIXES: List[str] = [
+    LEGAL_SUFFIXES: list[str] = [
         "GmbH & Co. KG",
         "GmbH",
         "AG",
@@ -115,7 +113,7 @@ class DomainResolver:
         return netloc
 
     @classmethod
-    async def resolve_domain(cls, company_name: str) -> Optional[str]:
+    async def resolve_domain(cls, company_name: str) -> str | None:
         """
         Sucht im Web nach dem Firmennamen und extrahiert die am besten passende Domain.
         Verwendet Jaro-Winkler-Ähnlichkeit zur Verifikation, um Fehlgriffe auszuschließen.
@@ -139,20 +137,20 @@ class DomainResolver:
                     # Finde Suchergebnisse
                     results = soup.find_all('a', class_='result__url')
 
-                    best_domain: Optional[str] = None
+                    best_domain: str | None = None
                     best_score: float = 0.0
 
                     # Prüfe die Top-3 Suchergebnisse
                     for result in results[:3]:
-                        href = result.get('href', '').strip()
+                        href = str(result.get('href') or '').strip()
                         if not href:
                             continue
 
                         raw_url = href
                         # Falls der Link über DuckDuckGo geroutet wird, dekodiere die Ziel-URL
                         if "uddg=" in href or "duckduckgo.com/l/" in href:
-                            parsed_href = urllib.parse.urlparse(href)
-                            queries = urllib.parse.parse_qs(parsed_href.query)
+                            parsed_href = urlparse(href)
+                            queries = parse_qs(parsed_href.query)
                             if "uddg" in queries:
                                 raw_url = queries["uddg"][0]
 
@@ -175,7 +173,7 @@ class DomainResolver:
                         return f"https://{best_domain}"
                 # Erfolgreiche Antwort, aber kein guter Treffer → kein Retry nötig
                 break
-            except Exception as e:
+            except (httpx.HTTPError, ValueError) as e:
                 # Letzter Versuch fehlgeschlagen → loggen; sonst kurz warten und erneut
                 if attempt == 1:
                     logger.warning("Domain-Resolution für %s fehlgeschlagen: %s", company_name, e)
@@ -185,35 +183,15 @@ class DomainResolver:
         # --- HEURISTISCHER FALLBACK-GUESS ---
         # Nur bei einfachen, kurzen Firmennamen (max 2 Wörter) die plausibel als Domain wirken.
         # "Bechtle AG" → "bechtle.de" ✓  |  "Restaurant Zum Goldenen Stern GmbH" → zu lang.
-        # WICHTIG: Geratene Domain nur zurückgeben wenn sie per DNS auch existiert —
+        # WICHTIG: Geratene Domain nur zurückgeben wenn sie per DNS auch existiert,
         # sonst entstehen tote Crawl-Versuche (getaddrinfo failed).
-        try:
-            clean_name_flat = cls.normalize_string(clean_name).replace(" ", "-")
-            words = [w for w in clean_name_flat.split("-") if w]
-            if clean_name_flat and len(clean_name_flat) >= 5 and len(words) <= 2:
-                guessed_domain = f"{clean_name_flat}.de"
-                if await cls._host_resolves(guessed_domain):
-                    logger.info("[Resolver Fallback] Geratene Domain für '%s': %s (DNS ok)", company_name, guessed_domain)
-                    return f"https://{guessed_domain}"
-                logger.info("[Resolver Fallback] Geratene Domain '%s' existiert nicht (DNS) — verworfen.", guessed_domain)
-        except Exception as guess_err:
-            logger.error("Fehler beim heuristischen Domain-Rateversuch: %s", guess_err)
+        clean_name_flat = cls.normalize_string(clean_name).replace(" ", "-")
+        words = [w for w in clean_name_flat.split("-") if w]
+        if clean_name_flat and len(clean_name_flat) >= 5 and len(words) <= 2:
+            guessed_domain = f"{clean_name_flat}.de"
+            if await cls._host_resolves(guessed_domain):
+                logger.info("[Resolver Fallback] Geratene Domain für '%s': %s (DNS ok)", company_name, guessed_domain)
+                return f"https://{guessed_domain}"
+            logger.info("[Resolver Fallback] Geratene Domain '%s' existiert nicht (DNS), verworfen.", guessed_domain)
 
         return None
-
-# Kurzer Testlauf
-if __name__ == "__main__":
-    import asyncio
-
-    async def test() -> None:
-        logging.basicConfig(level=logging.DEBUG)
-        test_firmen = [
-            "Müller IT-Dienstleistungen GmbH",
-            "Bechtle AG",
-            "Google Germany GmbH"
-        ]
-        for f in test_firmen:
-            domain = await DomainResolver.resolve_domain(f)
-            logger.info("Firma: %s -> Domain: %s", f, domain)
-            
-    asyncio.run(test())

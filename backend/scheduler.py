@@ -1,60 +1,60 @@
-# ==========================================================================
-# SYSTEM IMPORTS (PEP 8 COMPLIANT)
-# ==========================================================================
+"""Ablauf eines Suchlaufs: Firmen finden, Stellen sammeln, bewerten, speichern, melden."""
 import asyncio
-from collections import Counter
 import json
 import math
 import re
+import sqlite3
 import uuid
-from typing import Any, Awaitable, Callable, Coroutine, Dict, Iterable, List, Optional, Set, Tuple
+from collections import Counter
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
+from typing import Any, TypeGuard
 
-# ==========================================================================
-# THIRD-PARTY IMPORTS
-# ==========================================================================
 from fastapi import WebSocket
 
-# ==========================================================================
-# LOCAL APPLICATION IMPORTS
-# ==========================================================================
+from berufsfeld_map import map_profession_to_berufsfelder
+from career_crawler import CareerCrawler
 from database import get_db_connection
 from discovery_engine import DiscoveryEngine
 from domain_resolver import DomainResolver
-from career_crawler import CareerCrawler
-from matching_engine import MatchingEngine
-from job_portals import fetch_portal_jobs, fetch_local_inventory, extract_unique_companies, resolve_live_url
-from berufsfeld_map import map_profession_to_berufsfelder
-from matching_engine import UNKNOWN_EMPLOYER, JobThesaurus, is_staffing_agency, is_aggregator_url
+from job_portals import extract_unique_companies, fetch_local_inventory, fetch_portal_jobs, resolve_live_url
 from job_title import choose_title, title_from_text
+from matching_engine import (
+    UNKNOWN_EMPLOYER,
+    JobFitEvaluation,
+    JobThesaurus,
+    MatchingEngine,
+    is_aggregator_url,
+    is_staffing_agency,
+)
 from pipeline_validator import run_post_pipeline_validation
 from search_location import SearchLocation, SearchLocationError, locate_search_cities
 from url_safety import is_safe_http_url
 
+# Eine Stelle mit ihrer Bewertung. None heißt: unpassend oder Bewertung gescheitert.
+Evaluated = tuple[dict, JobFitEvaluation | None]
 
-# Mindest-Fit-Score zum Speichern. Gemini vergibt laut Rubrik <20 für branchenfremde
-# Stellen und 0 für Nicht-Jobs (Impressum, AGB etc.) — die landen nicht im Dashboard.
+# Mindest-Score zum Speichern. Branchenfremde Stellen liegen darunter, Seiten ohne
+# Stelle (Impressum, AGB) bei 0. Beides landet nicht im Dashboard.
 MIN_SAVE_SCORE = 20
 
 # Hartes Wall-Clock-Budget pro Firmen-Crawl (rel: Hänger-Schutz). Eine einzelne zähe
 # Karriereseite kann sonst bis zu max_pages × REQUEST_TIMEOUT (≈30×8s=4min) dauern und
 # blockiert via asyncio.gather den GESAMTEN Lauf. Mit wait_for wird eine Firma, die ihr
-# Budget reißt, abgebrochen (liefert []) — der Rest läuft weiter. Da alle Firmen parallel
+# Budget reißt, abgebrochen (liefert []), der Rest läuft weiter. Da alle Firmen parallel
 # unter der Semaphore crawlen, deckelt das die ganze Crawl-Phase grob auf dieses Budget.
 COMPANY_CRAWL_BUDGET_S = 45
 
 # Gesamt-Budget für die Job-Portal-Abfragen (Bundesagentur). Auch dieser gather war
-# ungebremst — eine hängende Portal-API darf den Lauf nicht einfrieren.
+# ungebremst, eine hängende Portal-API darf den Lauf nicht einfrieren.
 PORTAL_FETCH_BUDGET_S = 60
 
-# Obergrenze für die teure KI-Fit-Bewertung pro Lauf (U3/KTD2). Das Kandidaten-Set
-# wird per Cosine vor-gerankt; nur die Top-N gehen in evaluate_fit_with_llm. Bei
-# berufsfeld-engem Pool meist ein No-op (Pool <= Deckel); greift als Sicherheitsventil
-# bei großem Pool. Tunbar.
+# So viele Stellen werden je Lauf höchstens ausführlich bewertet. Bei mehr Kandidaten
+# entscheidet vorher ein schneller Textvergleich, welche das sind.
 PRERANK_TOP_N = 120
 
 # Obergrenze für die best-effort-Karriereseiten-Anreicherung der BA-Arbeitgeber im
 # SCHNELLEN On-Demand-Pfad (perf): das berufsfeld-first-Inventar liefert hunderte
-# Arbeitgeber — alle ihre Karriereseiten synchron zu crawlen würde den Sofortlauf auf
+# Arbeitgeber, alle ihre Karriereseiten synchron zu crawlen würde den Sofortlauf auf
 # Minuten aufblähen. Tiefe Abdeckung über das ganze Set gehört in den Radar-Folge-Plan.
 CAREER_ENRICH_MAX = 15
 
@@ -75,11 +75,8 @@ MAX_COMPANIES = 500
 DOMAIN_CONCURRENCY = 25     # mehr führt bei der Domain-Suche schnell zu Sperren
 CRAWL_CONCURRENCY = 64
 EMPLOYER_CONCURRENCY = 20
-MATCH_CONCURRENCY = 5       # hält die KI-Schnittstelle unter ihrer Lastgrenze
+MATCH_CONCURRENCY = 5       # gleichzeitige Bewertungen
 
-# U4/KTD4: Zeitarbeit-Erkennung lebt in matching_engine.is_staffing_agency (read-time-
-# fähig, von scheduler-Persistenz UND main.get_jobs genutzt → kein Schreibpfad verliert
-# das Flag). Hier nur importiert (siehe oben).
 
 
 # Branchenfremde / Nicht-Arbeitgeber-Begriffe: Firmen deren Name eines dieser Wörter
@@ -107,14 +104,14 @@ def _build_profession_keywords(profession: str) -> set:
 
 def _build_core_keywords(profession: str) -> set:
     """Extrahiert nur die Kernwörter des Suchbegriffs (ohne Thesaurus-Expansion).
-    Diese müssen ALLE im Jobtext vorkommen — verhindert Fuzzy-Treffer."""
+    Diese müssen ALLE im Jobtext vorkommen, verhindert Fuzzy-Treffer."""
     if not profession.strip():
         return set()
     stopwords = {"und", "oder", "für", "der", "die", "das", "mit", "von", "auf", "ein", "eine", "m/w/d", "gn", "w/m/d"}
     return {w.lower() for w in re.split(r'\W+', profession) if w and len(w) > 2 and w.lower() not in stopwords}
 
 
-def _build_portal_keywords(profession: str, max_total: int = 6) -> List[str]:
+def _build_portal_keywords(profession: str, max_total: int = 6) -> list[str]:
     """Baut für die Portal-Abfragen den Hauptbegriff + einige Synonyme.
     Anders als JobThesaurus.get_synonyms matcht dies auch Teilwörter in Komposita
     (z.B. 'Softwareentwickler' -> developer/programmierer), damit auch zusammengesetzte
@@ -146,11 +143,11 @@ def _build_portal_keywords(profession: str, max_total: int = 6) -> List[str]:
     return keywords
 
 
-# U6/R11: Wie oft die WAL-Verbindung beim inkrementellen Streaming committet wird.
+# Wie oft die WAL-Verbindung beim inkrementellen Streaming committet wird.
 # Jeder gespeicherte Job emittiert SOFORT ein `job_scored`-Event (Treffer erscheinen
 # früh im Dashboard), aber ein commit-pro-Job würde fsync + FTS-Trigger pathologisch
 # vervielfachen. Daher: ein commit alle N Jobs (und ein finaler commit am Schleifenende).
-# 10 ist ein bewusster Kompromiss — klein genug, dass ein Absturz wenig verliert,
+# 10 ist ein bewusster Kompromiss, klein genug, dass ein Absturz wenig verliert,
 # groß genug, dass der I/O-Overhead je gestreamtem Treffer vernachlässigbar bleibt.
 JOB_SAVE_COMMIT_BATCH = 10
 
@@ -163,7 +160,7 @@ def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 6371 * 2 * math.asin(math.sqrt(a))
 
 
-def _load_reserve_companies(user_id: int, locations: List[SearchLocation], radius_km: int) -> List[Dict]:
+def _load_reserve_companies(user_id: int, locations: list[SearchLocation], radius_km: int) -> list[dict]:
     """Gespeicherte Firmen des Nutzers, die zum aktuellen Suchort passen.
 
     Reserve für den Fall, dass OpenStreetMap nichts liefert. Firmen mit Koordinaten
@@ -180,7 +177,7 @@ def _load_reserve_companies(user_id: int, locations: List[SearchLocation], radiu
 
     city_names = {loc.name.lower() for loc in locations}
 
-    def fits(row) -> bool:
+    def fits(row: sqlite3.Row) -> bool:
         if row["latitude"] and row["longitude"]:
             return any(_distance_km(row["latitude"], row["longitude"], loc.lat, loc.lon) <= radius_km
                        for loc in locations)
@@ -193,13 +190,13 @@ def _load_reserve_companies(user_id: int, locations: List[SearchLocation], radiu
     ]
 
 
-async def _resolve_direct_urls(jobs: List[Dict]) -> None:
+async def _resolve_direct_urls(jobs: list[dict]) -> None:
     """Direktlink-Upgrade für BA-Jobs (Ziel: direkt beim Arbeitgeber landen).
 
     Für jeden Job, dessen aktueller Link die BA-Detailseite ist, aber ein externer
     Direktlink (kein Aggregator) vorliegt, wird dieser kurz geprüft. Lebt er, ersetzt
     er die BA-Seite (Upgrade auf Direktlink); ist er tot/unerreichbar, bleibt es bei
-    der stabilen BA-Seite — so wird NIE ein 404 verlinkt. Nur die übergebene (kleine)
+    der stabilen BA-Seite, so wird NIE ein 404 verlinkt. Nur die übergebene (kleine)
     SAVE-Menge wird geprüft; nebenläufig per Semaphore gedeckelt. Gecrawlte
     Karriereseiten-Jobs (ohne ba_url) bleiben unberührt.
     """
@@ -213,7 +210,7 @@ async def _resolve_direct_urls(jobs: List[Dict]) -> None:
         return
     sem = asyncio.Semaphore(URL_VERIFY_CONCURRENCY)
 
-    async def _resolve(job: Dict) -> str:
+    async def _resolve(job: dict) -> str:
         async with sem:
             return await resolve_live_url(job["externe_url"], URL_VERIFY_TIMEOUT_S)
 
@@ -222,34 +219,34 @@ async def _resolve_direct_urls(jobs: List[Dict]) -> None:
     # Die Adresse ist je Nutzer eindeutig in der Datenbank. Enden mehrere Stellen auf derselben
     # Seite (etwa der Stellenübersicht), würde eine die andere überschreiben.
     taken = Counter(finals) + Counter(j.get("url") for j in jobs)
-    for job, final in zip(targets, finals):
+    for job, final in zip(targets, finals, strict=True):
         if final and taken[final] == 1:
             job["url"] = final  # bestätigt lebend → finale, bereinigte Bewerbungs-URL
 
 
-def _persist_and_emit_job(cursor, job: Dict, evaluation, user_id: int) -> Dict:
-    """Speichert EINEN bewerteten Job inkrementell (U6) und baut das Event-Payload.
+def _persist_and_emit_job(cursor: sqlite3.Cursor, job: dict, evaluation: JobFitEvaluation, user_id: int) -> dict:
+    """Speichert EINEN bewerteten Job inkrementell und baut das Event-Payload.
 
     Schreibt die Zeile über denselben Cursor wie der aufrufende Lauf (das Commit
     übernimmt der Aufruf gebündelt, siehe ``JOB_SAVE_COMMIT_BATCH``). Gibt das
     ``job_scored``-Payload mit genau den Feldern zurück, die das Dashboard zum
-    Anhängen einer Job-Karte braucht — der Aufrufer hängt nur ``task_id`` an und
+    Anhängen einer Job-Karte braucht, der Aufrufer hängt nur ``task_id`` an und
     routet über ``broadcast_status`` an den Eigentümer-Socket.
 
     Wirft KEINE DB-Exceptions weiter: der Aufrufer behandelt Fehler (ein einzelner
     Speicherfehler darf den Streaming-Lauf nicht abbrechen).
     """
-    # U4: Vermittler-Flag fürs Live-Stream-Badge. get_jobs leitet es zur Lesezeit erneut
-    # aus company_name/raw_text ab (write-path-fest) — daher hier NICHT in parsed_json
+    # Vermittler-Flag fürs Live-Stream-Badge. get_jobs leitet es zur Lesezeit erneut
+    # aus company_name/raw_text ab (write-path-fest), daher hier NICHT in parsed_json
     # persistiert (sonst würde recalculate_all_job_scores es überschreiben).
     is_staffing = is_staffing_agency(job.get("company_name") or "", job.get("raw_text") or "")
 
-    # t-122: letzte Schranke vor der DB. Eine javascript:/data:-URL würde im
+    # letzte Schranke vor der DB. Eine javascript:/data:-URL würde im
     # Dashboard per window.open ausgeführt. Der Aufrufer fängt den Fehler und loggt.
     if not is_safe_http_url(job.get("url")):
         raise ValueError(f"unsichere Job-URL verworfen: {str(job.get('url'))[:80]!r}")
 
-    # Konflikt-Ziel ist (user_id, url) gemäß Composite-UNIQUE (U3) —
+    # Konflikt-Ziel ist (user_id, url) gemäß Composite-UNIQUE,
     # ein zweiter Scan desselben Nutzers + URL aktualisiert die Zeile.
     cursor.execute("""
         INSERT INTO jobs (user_id, company_id, title, raw_text, parsed_json, fit_score, matching_reasons, url, status, published_date, expires_at, salary_min, salary_max, source_count, source)
@@ -272,7 +269,7 @@ def _persist_and_emit_job(cursor, job: Dict, evaluation, user_id: int) -> Dict:
         job["company_id"],
         evaluation.title if evaluation.title else job["title"],
         job["raw_text"],
-        json.dumps(evaluation.dict(), ensure_ascii=False),
+        json.dumps(evaluation.model_dump(), ensure_ascii=False),
         evaluation.fit_score,
         json.dumps({"pros": evaluation.pros, "cons": evaluation.cons, "red_flags": evaluation.red_flags}, ensure_ascii=False),
         job["url"],
@@ -281,7 +278,7 @@ def _persist_and_emit_job(cursor, job: Dict, evaluation, user_id: int) -> Dict:
         job.get("salary_min"),
         job.get("salary_max"),
         job.get("source_count", 1),
-        # U5/R5: Herkunft persistieren (career_page | bundesagentur)
+        # Herkunft persistieren (career_page | bundesagentur)
         job.get("source") or "career_page",
     ))
 
@@ -293,13 +290,13 @@ def _persist_and_emit_job(cursor, job: Dict, evaluation, user_id: int) -> Dict:
             crow = cursor.fetchone()
             if crow:
                 company_name = crow[0]
-        except Exception as e:
+        except sqlite3.Error as e:
             print(f"[Scheduler] Firmenname zu {job['company_id']} nicht lesbar: {e}")
 
-    # fe-3: Die persistierte Zeilen-ID nachschlagen und ins Payload aufnehmen.
+    # Die persistierte Zeilen-ID nachschlagen und ins Payload aufnehmen.
     # Ohne sie hat das Frontend id:null und Pro-Zeilen-Aktionen (Status setzen,
     # Ablehnen etc.) treffen die falsche/keine Zeile. Eindeutig über
-    # (user_id, url) gemäß Composite-UNIQUE (U3).
+    # (user_id, url) gemäß Composite-UNIQUE.
     persisted_id = None
     try:
         cursor.execute(
@@ -309,11 +306,11 @@ def _persist_and_emit_job(cursor, job: Dict, evaluation, user_id: int) -> Dict:
         idrow = cursor.fetchone()
         if idrow:
             persisted_id = idrow[0]
-    except Exception as e:
+    except sqlite3.Error as e:
         print(f"[Scheduler] ID der gespeicherten Stelle nicht lesbar: {e}")
 
-    # Display-Felder fürs Anhängen einer Job-Karte im Frontend (U6). Bewusst
-    # leichtgewichtig — der `completed`-Handler lädt am Ende noch einmal voll
+    # Display-Felder fürs Anhängen einer Job-Karte im Frontend. Bewusst
+    # leichtgewichtig, der `completed`-Handler lädt am Ende noch einmal voll
     # nach (Sortierung/Dedupe/Freshness).
     return {
         "type": "job_scored",
@@ -360,11 +357,11 @@ def _company_relevance(company_name: str, direction: str) -> int:
     return 0
 
 
-def _select_employers(companies: List[Dict], cities: List[str], direction: str) -> List[Dict]:
+def _select_employers(companies: list[dict], cities: list[str], direction: str) -> list[dict]:
     """Wirft Ortsnamen und branchenfremde Einträge raus und sortiert den Rest nach Relevanz."""
     city_names = {c.lower().strip() for c in cities}
 
-    def is_employer(company: Dict) -> bool:
+    def is_employer(company: dict) -> bool:
         name = company["name"].lower()
         return name not in city_names and not any(kw in name for kw in BAD_COMPANY_KEYWORDS)
 
@@ -374,7 +371,7 @@ def _select_employers(companies: List[Dict], cities: List[str], direction: str) 
     return sorted(kept, key=lambda c: _company_relevance(c["name"], direction), reverse=True)
 
 
-def _store_company(cursor, user_id: int, name: str, domain: str = "", street: str = "", city: str = "",
+def _store_company(cursor: sqlite3.Cursor, user_id: int, name: str, domain: str = "", street: str = "", city: str = "",
                    postcode: str = "", latitude: float = 0.0, longitude: float = 0.0) -> int:
     """Legt die Firma an oder ergänzt bei einer bekannten die noch leeren Angaben. Gibt die ID zurück."""
     cursor.execute("""
@@ -391,7 +388,7 @@ def _store_company(cursor, user_id: int, name: str, domain: str = "", street: st
     return cursor.execute("SELECT id FROM companies WHERE user_id = ? AND name = ?", (user_id, name)).fetchone()[0]
 
 
-async def _gather_within_budget(tasks: List[asyncio.Task], budget_s: Optional[float], label: str) -> List[Dict]:
+async def _gather_within_budget(tasks: list[asyncio.Task], budget_s: float | None, label: str) -> list[dict]:
     """Sammelt die Treffer aller Aufgaben ein, die innerhalb des Budgets fertig werden.
 
     Der Rest wird abgebrochen, eine gescheiterte Aufgabe wird protokolliert. So kann
@@ -408,7 +405,7 @@ async def _gather_within_budget(tasks: List[asyncio.Task], budget_s: Optional[fl
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
 
-    results: List[Dict] = []
+    results: list[dict] = []
     for task in tasks:
         if task in pending or task.cancelled():
             continue
@@ -426,7 +423,7 @@ class ResearchRun:
     über ``send`` an den Eigentümer des Laufs.
     """
 
-    def __init__(self, task_id: str, criteria: Dict, user_id: int, send: Callable[[Dict], Awaitable[None]]):
+    def __init__(self, task_id: str, criteria: dict, user_id: int, send: Callable[[dict], Awaitable[None]]):
         self.task_id = task_id
         self.criteria = criteria
         self.user_id = user_id
@@ -443,10 +440,10 @@ class ResearchRun:
         self.core_keywords = _build_core_keywords(self.profession)
         self.profession_keywords = _build_profession_keywords(self.profession)
 
-        self.locations: List[SearchLocation] = []
-        self.cities: List[str] = []
-        self.companies: Dict[str, Dict] = {}  # Firmen dieses Laufs, gespeichert werden sie erst in _save
-        self.background_tasks: List[asyncio.Task] = []
+        self.locations: list[SearchLocation] = []
+        self.cities: list[str] = []
+        self.companies: dict[str, dict] = {}  # Firmen dieses Laufs, gespeichert werden sie erst in _save
+        self.background_tasks: list[asyncio.Task] = []
         self.portals_failed = False
 
     async def run(self) -> None:
@@ -488,17 +485,17 @@ class ResearchRun:
             if not task.done():
                 task.cancel()
 
-    async def _report(self, step: str, progress: int, message: str, **extra) -> None:
+    async def _report(self, step: str, progress: int, message: str, **extra: Any) -> None:
         await self.send({"task_id": self.task_id, "step": step, "progress": progress, "message": message, **extra})
 
-    def _spawn(self, coroutines: Iterable[Coroutine]) -> List[asyncio.Task]:
+    def _spawn(self, coroutines: Iterable[Coroutine]) -> list[asyncio.Task]:
         tasks = [asyncio.create_task(c) for c in coroutines]
         self.background_tasks.extend(tasks)
         return tasks
 
     # --- Suchort und Job-Portale -------------------------------------------------
 
-    async def _locate(self) -> List[str]:
+    async def _locate(self) -> list[str]:
         """Setzt die Suchorte und gibt die nicht gefundenen Namen zurück."""
         # Der Endpunkt hat den Ort schon aufgelöst; direkte Aufrufer nicht.
         self.locations = self.criteria.get("locations") or []
@@ -508,7 +505,7 @@ class ResearchRun:
         self.cities = [loc.name for loc in self.locations]
         return missing
 
-    def _start_portal_search(self) -> List[asyncio.Task]:
+    def _start_portal_search(self) -> list[asyncio.Task]:
         """Startet je Ort eine Portal-Abfrage, die neben der Firmensuche läuft.
 
         Lässt sich der Beruf einem Berufsfeld zuordnen, kommt das lokale Angebot des
@@ -526,12 +523,12 @@ class ResearchRun:
 
     # --- Firmen finden -----------------------------------------------------------
 
-    async def _discover_companies(self) -> List[Dict]:
+    async def _discover_companies(self) -> list[dict]:
         await self._report("discovery", 15,
                            f"Suche nach {self.industry}-Unternehmen auf OpenStreetMap "
                            f"für {len(self.cities)} Standorte...")
         industry = "Sonstiges" if self.any_industry else self.industry
-        by_name: Dict[str, Dict] = {}
+        by_name: dict[str, dict] = {}
         for loc in self.locations:
             for company in await DiscoveryEngine.search_osm_companies(loc.lat, loc.lon, self.radius_km, industry):
                 by_name.setdefault(company["name"].lower().strip(), company)
@@ -549,12 +546,12 @@ class ResearchRun:
         await self._report("discovery_complete", 25, f"{len(companies)} Unternehmen im Wunschumkreis lokalisiert!")
         return companies
 
-    async def _resolve_domains(self, companies: List[Dict]) -> List[Dict]:
+    async def _resolve_domains(self, companies: list[dict]) -> list[dict]:
         """Ergänzt fehlende Web-Adressen und behält nur Firmen, die eine haben."""
         await self._report("resolving", 30, "Ermittle offizielle Web-Domains der Unternehmen...")
         slots = asyncio.Semaphore(DOMAIN_CONCURRENCY)
 
-        async def resolve(idx: int, company: Dict) -> None:
+        async def resolve(idx: int, company: dict) -> None:
             async with slots:
                 await self._report("resolving", int(30 + idx / len(companies) * 15),
                                    f"Verifiziere Domain für: {company['name']}...")
@@ -564,7 +561,7 @@ class ResearchRun:
         await asyncio.gather(*self._spawn(resolve(i, c) for i, c in enumerate(companies, 1)))
         return [c for c in companies if c["website"]]
 
-    def _remember_company(self, name: str, domain: str, address: Optional[Dict] = None) -> None:
+    def _remember_company(self, name: str, domain: str, address: dict | None = None) -> None:
         """Merkt eine Firma für das Speichern vor. Ohne Adresse gilt der Suchort."""
         address = address or {"city": self.cities[0]}
         self.companies[name] = {
@@ -575,14 +572,14 @@ class ResearchRun:
 
     # --- Stellen einsammeln ------------------------------------------------------
 
-    async def _collect_jobs(self, companies: List[Dict], portal_tasks: List[asyncio.Task]) -> List[Dict]:
+    async def _collect_jobs(self, companies: list[dict], portal_tasks: list[asyncio.Task]) -> list[dict]:
         """Stellen von den Karriereseiten, aus den Portalen und von deren Arbeitgebern."""
         await self._report("crawling", 50,
                            "Starte den asynchronen Breitensuche-Crawler auf den Karriereseiten (Parallel)...")
         await self._report("crawling", 52, "Warte auf Ergebnisse der Bundesagentur...")
         slots = asyncio.Semaphore(CRAWL_CONCURRENCY)
 
-        async def crawl(idx: int, company: Dict) -> List[Dict]:
+        async def crawl(idx: int, company: dict) -> list[dict]:
             async with slots:
                 await self._report("crawling", int(50 + idx / len(companies) * 25),
                                    f"Crawle Karriereseiten von: {company['name']}...")
@@ -603,7 +600,7 @@ class ResearchRun:
         return crawled + enriched + portal_jobs
 
     @staticmethod
-    def _to_portal_jobs(raw_jobs: List[Dict]) -> List[Dict]:
+    def _to_portal_jobs(raw_jobs: list[dict]) -> list[dict]:
         """Portal-Stellen im selben Format wie die von den Karriereseiten."""
         return [
             {
@@ -623,13 +620,13 @@ class ResearchRun:
             for j in raw_jobs
         ]
 
-    async def _crawl_portal_employers(self, portal_raw: List[Dict], companies: List[Dict]) -> List[Dict]:
+    async def _crawl_portal_employers(self, portal_raw: list[dict], companies: list[dict]) -> list[dict]:
         """Besucht zusätzlich die Karriereseiten einiger Arbeitgeber aus den Portalen."""
         visited = {c["website"].lower() for c in companies}
         ba_company_names = extract_unique_companies(portal_raw)
         slots = asyncio.Semaphore(EMPLOYER_CONCURRENCY)
 
-        async def crawl(name: str) -> List[Dict]:
+        async def crawl(name: str) -> list[dict]:
             async with slots:
                 domain = await DomainResolver.resolve_domain(name)
                 if not domain or domain.lower() in visited:
@@ -642,7 +639,7 @@ class ResearchRun:
             self._spawn(crawl(name) for name in ba_company_names[:CAREER_ENRICH_MAX]),
             PORTAL_FETCH_BUDGET_S, "Karriereseiten der Portal-Arbeitgeber")
 
-    async def _crawl_career_page(self, name: str, url: str, max_pages: int) -> List[Dict]:
+    async def _crawl_career_page(self, name: str, url: str, max_pages: int) -> list[dict]:
         """Passende Stellen einer Firma. Fehler und Zeitüberschreitung kosten nur diese Firma."""
         try:
             segments = await asyncio.wait_for(
@@ -659,9 +656,9 @@ class ResearchRun:
                 }
                 for text, job_url in segments if self._matches_profession(text)
             ]
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print(f"[Crawler] {name}: Budget ({COMPANY_CRAWL_BUDGET_S}s) überschritten, übersprungen.")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 (fremde Seite: jeder Fehler kostet nur diese Firma)
             print(f"[Crawler] Fehler bei {name}: {e}")
         return []
 
@@ -676,19 +673,19 @@ class ResearchRun:
 
     # --- Bewerten und speichern --------------------------------------------------
 
-    async def _deduplicate(self, jobs: List[Dict]) -> List[Dict]:
+    async def _deduplicate(self, jobs: list[dict]) -> list[dict]:
         await self._report("matching", 75, "Filtere doppelte Stellenanzeigen heraus...")
         unique = MatchingEngine.deduplicate_jobs(jobs, threshold=0.75)
-        # Unsichere Adressen hat die Dubletten-Prüfung geleert. Raus damit, bevor sie KI-Aufrufe kosten.
+        # Unsichere Adressen hat die Dubletten-Prüfung geleert. Raus damit, bevor sie bewertet werden.
         safe = [j for j in unique if is_safe_http_url(j.get("url"))]
         if len(safe) < len(unique):
             print(f"[Scheduler] {len(unique) - len(safe)} Jobs ohne sichere http(s)-URL verworfen.")
         await self._report("matching", 80,
                            f"Deduplizierung beendet: {len(safe)} einzigartige Stellen verbleiben. "
-                           "Starte KI-Matching...")
+                           "Starte Bewertung...")
         return safe
 
-    def _load_profile(self) -> Dict:
+    def _load_profile(self) -> dict:
         """Profil des Nutzers, ergänzt um die Angaben dieses Laufs, wo es Lücken hat."""
         profile = {"skills": [], "target_roles": [self.direction], "locations": self.cities,
                    "radius_km": self.radius_km}
@@ -707,7 +704,7 @@ class ResearchRun:
                 print(f"[Scheduler] Gespeichertes Profil nicht lesbar, nutze die Suchangaben: {e}")
         return profile
 
-    def _profile_reference(self, profile: Dict) -> str:
+    def _profile_reference(self, profile: dict) -> str:
         """Vergleichstext für die schnelle Vorauswahl.
 
         Der Textvergleich kennt nur gleiche Wörter. Synonyme der Rollen kommen deshalb
@@ -724,32 +721,32 @@ class ResearchRun:
         return " ".join(roles + profile.get("skills", []) + direction
                         + ([priorities_text] if priorities_text else []) + sorted(synonyms))
 
-    def _prerank(self, jobs: List[Dict], reference: str) -> List[Dict]:
+    def _prerank(self, jobs: list[dict], reference: str) -> list[dict]:
         """Begrenzt die Zahl der Bewertungen auf die ähnlichsten Stellen.
 
-        Die Grenze gilt auch ohne Vergleichstext, sonst wären die KI-Kosten offen.
+        Die Grenze gilt auch ohne Vergleichstext, sonst wäre die Laufzeit offen.
         """
         if len(jobs) <= PRERANK_TOP_N:
             return jobs
         if reference:
             jobs = sorted(jobs, key=lambda j: _similarity(j, reference), reverse=True)
-        print(f"[Scheduler] Vor-Rank: {len(jobs)} Kandidaten -> Top-{PRERANK_TOP_N} für KI-Bewertung.")
+        print(f"[Scheduler] Vor-Rank: {len(jobs)} Kandidaten -> Top-{PRERANK_TOP_N} für die Bewertung.")
         return jobs[:PRERANK_TOP_N]
 
-    async def _evaluate(self, jobs: List[Dict], profile: Dict, reference: str) -> List[Tuple[Dict, Any]]:
+    async def _evaluate(self, jobs: list[dict], profile: dict, reference: str) -> list[Evaluated]:
         """Bewertet jede Stelle. ``None`` statt einer Bewertung heißt: unpassend oder gescheitert."""
-        await self._report("matching", 80, f"Paralleles KI-Matching für {len(jobs)} Stellen...")
+        await self._report("matching", 80, f"Bewerte {len(jobs)} Stellen...")
         slots = asyncio.Semaphore(MATCH_CONCURRENCY)
 
-        async def evaluate(job: Dict) -> Tuple[Dict, Any]:
+        async def evaluate(job: dict) -> Evaluated:
             async with slots:
                 if (reference and _similarity(job, reference) < 0.04
                         and MatchingEngine._rule_based_matching(job["raw_text"], profile).fit_score < 25):
                     return job, None
                 try:
-                    return job, await MatchingEngine.evaluate_fit_with_llm(
+                    return job, await MatchingEngine.evaluate_fit(
                         job["raw_text"], profile, job_city=job.get("job_city", ""))
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 (eine kaputte Anzeige darf den Lauf nicht abbrechen)
                     print(f"[Matching Error] {e}")
                     return job, None
 
@@ -760,7 +757,7 @@ class ResearchRun:
         """Ein Lauf ohne Bundesagentur ist unvollständig und ergänzt den Bestand nur."""
         return self.criteria.get("clear_previous", True) and not self.portals_failed
 
-    async def _save(self, evaluated: List[Tuple[Dict, Any]]) -> int:
+    async def _save(self, evaluated: list[Evaluated]) -> int:
         """Speichert passende Stellen und meldet jede sofort ans Dashboard. Gibt die Anzahl zurück.
 
         Der bisherige Bestand weicht erst, wenn dieser Lauf Ersatz hat: Löschen, Firmen und die
@@ -796,7 +793,7 @@ class ResearchRun:
                         since_commit = 0
                         conn.commit()
                     await self.send({**event, "task_id": self.task_id})
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 (eine nicht speicherbare Stelle, die übrigen zählen weiter)
                     print(f"[Scheduler DB Error - Jobs Save] {e}")
             if not saved:
                 conn.rollback()
@@ -808,11 +805,11 @@ class ResearchRun:
               f"{len(evaluated) - len(to_save)} unpassende (<{MIN_SAVE_SCORE}%) verworfen.")
         return saved
 
-    def _store_companies(self, cursor) -> None:
+    def _store_companies(self, cursor: sqlite3.Cursor) -> None:
         for name, details in self.companies.items():
             _store_company(cursor, self.user_id, name, **details)
 
-    async def _finish(self, saved: int, stats: Dict) -> None:
+    async def _finish(self, saved: int, stats: dict) -> None:
         """Prüft den Bestand und schickt die Trichter-Zahlen für den Abschlussbericht."""
         validation = run_post_pipeline_validation(self.user_id)
         if validation["warnings"]:
@@ -820,7 +817,7 @@ class ResearchRun:
                 print(f"[Validator] {warning}")
             await self._report("quality_warning", 100, "Qualitätswarnung: " + " | ".join(validation["warnings"]))
         count = validation["job_count"]
-        message = f"Deep-Research abgeschlossen! {count} Stellen im Dashboard."
+        message = f"Suche abgeschlossen: {count} Stellen im Dashboard."
         if not saved and count:
             message = f"Keine neuen passenden Stellen gefunden. Deine bisherigen Stellen ({count}) bleiben erhalten."
         elif self.portals_failed and count > saved:
@@ -830,24 +827,24 @@ class ResearchRun:
                            stats={**stats, "job_count": validation["job_count"], "min_score": MIN_SAVE_SCORE})
 
 
-def _similarity(job: Dict, reference: str) -> float:
+def _similarity(job: dict, reference: str) -> float:
     return MatchingEngine.calculate_cosine_similarity(f"{job['title']} {job['raw_text'][:400]}", reference)
 
 
-def _is_worth_saving(evaluation) -> bool:
+def _is_worth_saving(evaluation: JobFitEvaluation | None) -> TypeGuard[JobFitEvaluation]:
     return evaluation is not None and evaluation.fit_score >= MIN_SAVE_SCORE
 
 
 class TaskManager:
-    def __init__(self):
-        self.active_tasks: Dict[str, asyncio.Task] = {}
-        # Mehrnutzer-Isolation (U3): Sockets pro user_id statt einer flachen Liste,
+    def __init__(self) -> None:
+        self.active_tasks: dict[str, asyncio.Task] = {}
+        # Mehrnutzer-Isolation: Sockets pro user_id statt einer flachen Liste,
         # damit Fortschritts-Events nur den Eigentümer erreichen. task_id -> user_id
         # bildet einen laufenden Task auf seinen Eigentümer ab (für broadcast_status).
-        self.user_websockets: Dict[int, Set[WebSocket]] = {}
-        self.task_owner: Dict[str, int] = {}
+        self.user_websockets: dict[int, set[WebSocket]] = {}
+        self.task_owner: dict[str, int] = {}
 
-    async def register_websocket(self, websocket: WebSocket, user_id: int):
+    async def register_websocket(self, websocket: WebSocket, user_id: int) -> None:
         """Registriert eine neue, bereits authentifizierte WebSocket-Verbindung.
 
         Das ``accept()`` passiert im Endpunkt nach erfolgreicher Session-Prüfung;
@@ -857,7 +854,7 @@ class TaskManager:
         print(f"[WebSocket] Client verbunden (user={user_id}, "
               f"{len(self.user_websockets.get(user_id, []))} für diesen Nutzer)")
 
-    async def unregister_websocket(self, websocket: WebSocket, user_id: int):
+    async def unregister_websocket(self, websocket: WebSocket, user_id: int) -> None:
         """Entfernt eine geschlossene WebSocket-Verbindung des Nutzers."""
         sockets = self.user_websockets.get(user_id)
         if sockets and websocket in sockets:
@@ -866,14 +863,14 @@ class TaskManager:
                 del self.user_websockets[user_id]
             print(f"[WebSocket] Client getrennt (user={user_id})")
 
-    async def broadcast_status(self, message: Dict):
+    async def broadcast_status(self, message: dict) -> None:
         """Sendet Fortschrittsberichte NUR an die Sockets des Task-Eigentümers.
 
-        Der Eigentümer wird über ``task_id`` aufgelöst — clientseitiges
-        ``task_id``-Filtern ist nicht mehr die Sicherheitsgrenze (U3, KTD5).
+        Der Eigentümer wird über ``task_id`` aufgelöst, clientseitiges
+        ``task_id``-Filtern ist nicht mehr die Sicherheitsgrenze.
         """
         task_id = message.get("task_id")
-        owner = self.task_owner.get(task_id)
+        owner = self.task_owner.get(task_id or "")
         if owner is None:
             return  # kein bekannter Eigentümer -> nichts senden (kein Leck)
         sockets = self.user_websockets.get(owner)
@@ -882,10 +879,10 @@ class TaskManager:
         for ws in list(sockets):
             try:
                 await ws.send_json(message)
-            except Exception:
+            except Exception:  # noqa: BLE001 (Verbindung ist weg, egal mit welchem Fehler)
                 sockets.discard(ws)
 
-    def start_deep_research(self, criteria: Dict, user_id: int) -> str:
+    def start_deep_research(self, criteria: dict, user_id: int) -> str:
         """
         Startet die Tiefenrecherche in einem asynchronen Hintergrund-Task.
         Gibt eine einzigartige task_id zur Nachverfolgung zurück.
@@ -897,7 +894,7 @@ class TaskManager:
         self.active_tasks[task_id] = task
         return task_id
 
-    async def _run_research_pipeline(self, task_id: str, criteria: Dict, user_id: int):
+    async def _run_research_pipeline(self, task_id: str, criteria: dict, user_id: int) -> None:
         """Führt einen Suchlauf aus und meldet Fehler an den Eigentümer."""
         async def fail(message: str) -> None:
             await self.broadcast_status({"task_id": task_id, "step": "failed", "progress": 100, "message": message})
@@ -908,9 +905,9 @@ class TaskManager:
             await run.run()
         except SearchLocationError as e:
             await fail(str(e))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 (letzte Instanz: das Dashboard wartet auf eine Meldung)
             print(f"[Scheduler Pipeline Error] {e!r}")
-            await fail(f"Kritischer Systemfehler während des Suchlaufs: {e}")
+            await fail("Der Suchlauf ist an einem internen Fehler gescheitert. Einzelheiten stehen im Server-Protokoll.")
         finally:
             if run:
                 run.cancel_background_tasks()

@@ -55,6 +55,7 @@ def run() -> None:
     # --- 2. End-to-End über die HTTP-API ---------------------------------
     try:
         from fastapi.testclient import TestClient
+
         import main
         have_client = True
     except Exception as e:  # pragma: no cover - Fallback wenn TestClient fehlt

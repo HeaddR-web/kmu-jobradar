@@ -1,7 +1,7 @@
 fastapi>=0.100.0
 uvicorn>=0.22.0
 websockets>=11.0.3
-# Obere Schranken: der Egress-IP-Pinning-Transport (ats_router.GuardedTransport)
+# Obere Schranken: der Egress-IP-Pinning-Transport (egress.GuardedTransport)
 # umhüllt das private httpcore-Attribut _pool._network_backend; ein Major-/Minor-Sprung
 # kann das brechen -> bewusst pinnen, vom gated Live-Test (test_egress_live.py) gedeckt.
 httpx>=0.24.1,<0.29

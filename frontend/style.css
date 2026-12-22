@@ -1,5 +1,5 @@
 /* ==========================================================================
-   JOBRADAR PREMIUM DESIGN SYSTEM (VANILLA CSS)
+   JobRadar: Farben, Abstände und Bausteine
    ========================================================================== */
 
 :root {
@@ -1544,7 +1544,8 @@ input[type="range"]::-webkit-slider-thumb {
    14. INPUT TYPES (number, email)
    ========================================================================== */
 input[type="number"],
-input[type="email"] {
+input[type="email"],
+input[type="password"] {
     width: 100%;
     padding: 14px;
     border-radius: var(--radius-sm);
@@ -1557,7 +1558,8 @@ input[type="email"] {
 }
 
 input[type="number"]:focus,
-input[type="email"]:focus {
+input[type="email"]:focus,
+input[type="password"]:focus {
     border-color: var(--primary);
     box-shadow: 0 0 10px var(--primary-glow);
 }
@@ -1578,6 +1580,10 @@ input[type="email"]:focus {
     .menu-item span,
     .sidebar-footer .btn span {
         display: none;
+    }
+
+    .sidebar-footer .btn {
+        padding: 14px 0;
     }
 
     .sidebar-brand {

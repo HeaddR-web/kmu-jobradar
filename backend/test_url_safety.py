@@ -108,7 +108,7 @@ def test_segmenter() -> None:
     nd = DOMSegmenter._extract_next_data_jobs(_next_data_html("https://jobs.example/9"), SEITE)
     check("NEXT_DATA behält sicheren Job-Link", nd and nd[0][1] == "https://jobs.example/9",
           detail=str([x[1] for x in nd]))
-    html = f'<html><body><div><a href=" JaVaScRiPt:alert(1)/jobs/12345">Job</a></div></body></html>'
+    html = '<html><body><div><a href=" JaVaScRiPt:alert(1)/jobs/12345">Job</a></div></body></html>'
     from bs4 import BeautifulSoup
     href = DOMSegmenter._extract_job_url(BeautifulSoup(html, "html.parser").div, SEITE)
     check("DOM-Link mit großgeschriebenem javascript: fliegt raus", href == "", detail=href)
@@ -153,7 +153,7 @@ class _FakeEval:
         self.fit_score = fit_score
         self.pros, self.cons, self.red_flags = [], [], []
 
-    def dict(self):
+    def model_dump(self):
         return {"title": self.title, "fit_score": self.fit_score}
 
 
@@ -196,8 +196,8 @@ def test_persist() -> None:
 
 def test_db_cleanup() -> None:
     """Startup-Cleanup darf Zeilen mit unsicherer oder Leerzeichen-URL nicht still löschen."""
-    import db_cleanup
     import auth
+    import db_cleanup
     conn = database.get_db_connection()
     try:
         cur = conn.cursor()
@@ -208,7 +208,7 @@ def test_db_cleanup() -> None:
                  "https://firma.example/stelle Koch (m/w/d)", "https://firma.example/stelle Kellner (m/w/d)"]
         texte = ["Lagerist Vollzeit Gabelstapler", "Buchhaltung DATEV Teilzeit",
                  "Koch Küche Restaurant Schicht", "Kellner Service Gastronomie Abend"]
-        for i, (u, t) in enumerate(zip(werte, texte)):
+        for i, (u, t) in enumerate(zip(werte, texte, strict=True)):
             cur.execute("INSERT INTO jobs (user_id, company_id, title, raw_text, url, status) VALUES (?, ?, ?, ?, ?, 'new')",
                         (uid, cid, t.split()[0] + f" {i}", t, u))
         conn.commit()
@@ -244,7 +244,7 @@ def test_lesepfad() -> None:
 def test_direktlink_nur_oeffentlich() -> None:
     """Die Prüfung der Direktlinks ruft fremde Adressen ab. Sie darf keinen
     internen Dienst erreichen, weder direkt noch über eine Umleitung."""
-    import ats_router
+    import egress
     from job_portals import resolve_live_url
 
     treffer = []
@@ -268,15 +268,15 @@ def test_direktlink_nur_oeffentlich() -> None:
     server = HTTPServer(("127.0.0.1", 0), Dienst)
     port = server.server_port
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    echt_public, echt_ips = ats_router._ip_is_public, ats_router._resolve_host_ips
+    echt_public, echt_ips = egress._ip_is_public, egress._resolve_host_ips
     try:
         r = asyncio.run(resolve_live_url(f"http://127.0.0.1:{port}/intern"))
         check("Direktlink auf internen Dienst wird verworfen", r == "", detail=r)
         check("Interner Dienst bekommt keine Anfrage", treffer == [], detail=str(treffer))
 
         # Ab hier gilt 127.0.0.1 als öffentlich, "localhost" zeigt auf eine private IP.
-        ats_router._ip_is_public = lambda ip: ip == "127.0.0.1" or echt_public(ip)
-        ats_router._resolve_host_ips = lambda host: ["10.0.0.5"]
+        egress._ip_is_public = lambda ip: ip == "127.0.0.1" or echt_public(ip)
+        egress._resolve_host_ips = lambda host: ["10.0.0.5"]
         r = asyncio.run(resolve_live_url(f"http://127.0.0.1:{port}/stelle?utm_source=x&id=5"))
         check("Öffentlicher Direktlink geht durch, ohne Tracking",
               r == f"http://127.0.0.1:{port}/stelle?id=5", detail=r)
@@ -286,7 +286,7 @@ def test_direktlink_nur_oeffentlich() -> None:
         check("Umleitung wurde wirklich ausgeliefert", "/umleitung" in treffer, detail=str(treffer))
         check("Ziel der Umleitung bekommt keine Anfrage", "/intern" not in treffer, detail=str(treffer))
     finally:
-        ats_router._ip_is_public, ats_router._resolve_host_ips = echt_public, echt_ips
+        egress._ip_is_public, egress._resolve_host_ips = echt_public, echt_ips
         server.shutdown()
         server.server_close()
 

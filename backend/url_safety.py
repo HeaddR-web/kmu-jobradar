@@ -1,4 +1,4 @@
-"""Prüfung fremder URLs auf http/https (t-122, gespeicherte XSS).
+"""Prüfung fremder URLs auf http/https (gespeicherte XSS).
 
 Job-Links und Firmen-Websites kommen aus Quellen, die wir nicht kontrollieren
 (JSON-LD und __NEXT_DATA__ gecrawlter Karriereseiten, Job-Portale, OSM). Das
@@ -11,7 +11,7 @@ from urllib.parse import urljoin, urlparse
 ERLAUBTE_SCHEMATA = ("http", "https")
 
 
-def is_safe_http_url(url) -> bool:
+def is_safe_http_url(url: object) -> bool:
     """True nur für einen String mit Schema http/https, Host und gültigem Port."""
     if not isinstance(url, str):
         return False
@@ -21,7 +21,7 @@ def is_safe_http_url(url) -> bool:
         return False
     try:
         parsed = urlparse(url)
-        parsed.port  # wirft ValueError bei Port außerhalb 0..65535
+        _ = parsed.port  # wirft ValueError bei Port außerhalb 0..65535
     except ValueError:
         return False
     return parsed.scheme.lower() in ERLAUBTE_SCHEMATA and bool(parsed.hostname)
@@ -37,7 +37,7 @@ def _wie_browser(url: str) -> str:
     return url.replace(" ", "%20")
 
 
-def safe_http_url(cand, base_url: str = "") -> str:
+def safe_http_url(cand: object, base_url: str = "") -> str:
     """Gibt eine sichere absolute http(s)-URL zurück oder "".
 
     Referenzen ohne Schema ("/jobs/1", "jobs/1", "?id=5", "//host/x", ein slug)

@@ -1,6 +1,6 @@
 """Tests für das einströmende erste Sucherlebnis (U6 / R11).
 
-Deckt ab, was ohne den vollen Netz-/Gemini-Pipeline-Lauf testbar ist:
+Deckt ab, was ohne den vollen Suchlauf im Netz testbar ist:
   * ``_persist_and_emit_job`` schreibt die Job-Zeile SOFORT (zur Emit-Zeit
     abfragbar, nicht erst am Laufende) und baut ein ``job_scored``-Payload mit
     den Anzeige-Feldern.
@@ -77,7 +77,7 @@ def _seed_company(user_id: int, name: str) -> int:
 
 
 class _FakeEval:
-    """Minimal-Stub für die Gemini-Bewertung (kein echtes LLM/Netz)."""
+    """Minimal-Stub für die Bewertung (kein Netz)."""
 
     def __init__(self, title="Data Analyst", fit_score=82, source_count=1):
         self.title = title
@@ -86,7 +86,7 @@ class _FakeEval:
         self.cons = ["wenig Gehalt"]
         self.red_flags = []
 
-    def dict(self):
+    def model_dump(self):
         return {"title": self.title, "fit_score": self.fit_score}
 
 
@@ -102,7 +102,7 @@ class _FakeWS:
 
 def main() -> None:
     _setup_temp_db()
-    from scheduler import _persist_and_emit_job, JOB_SAVE_COMMIT_BATCH, TaskManager
+    from scheduler import JOB_SAVE_COMMIT_BATCH, TaskManager, _persist_and_emit_job
 
     uid_a = _make_user("a@test.local")
     uid_b = _make_user("b@test.local")

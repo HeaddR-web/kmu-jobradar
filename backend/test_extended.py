@@ -2,16 +2,16 @@
 JobRadar — Erweitertes Test-Suite
 Testet Grenzfälle, Bugs und Regressionen in allen Kern-Modulen.
 """
-import sys
-import os
 import asyncio
+import os
+import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from job_title import title_from_text
-from matching_engine import MatchingEngine, JobThesaurus
 from dom_segmenter import DOMSegmenter
 from domain_resolver import DomainResolver
+from job_title import title_from_text
+from matching_engine import JobThesaurus, MatchingEngine
 
 # Globaler Fehlercounter
 errors = []
@@ -219,16 +219,16 @@ async def test_rule_based_matching():
         profile = {"skills": ["Python", "FastAPI"], "target_roles": ["Python Entwickler"], "locations": ["Duesseldorf"], "radius_km": 25}
 
         # Normaler Job-Text
-        eval1 = await MatchingEngine.evaluate_fit_with_llm("Python Developer (m/w/d). Aufgaben: FastAPI entwickeln.", profile)
+        eval1 = await MatchingEngine.evaluate_fit("Python Developer (m/w/d). Aufgaben: FastAPI entwickeln.", profile)
         check("Normaler Job: Score im Bereich 0-100", 0 <= eval1.fit_score <= 100, eval1.fit_score)
         check("Normaler Job: Hat Title", len(eval1.title) > 0, eval1.title)
 
         # Leerer Job-Text -> BUG-KANDIDAT
-        eval2 = await MatchingEngine.evaluate_fit_with_llm("", profile)
+        eval2 = await MatchingEngine.evaluate_fit("", profile)
         check("Leerer Jobtext -> kein Crash, Score 0-100", 0 <= eval2.fit_score <= 100, eval2.fit_score)
 
         # Leeres Profil
-        eval3 = await MatchingEngine.evaluate_fit_with_llm("Python Developer gesucht.", {})
+        eval3 = await MatchingEngine.evaluate_fit("Python Developer gesucht.", {})
         check("Leeres Profil -> kein Crash, Score 0-100", 0 <= eval3.fit_score <= 100, eval3.fit_score)
 
         if orig_key:

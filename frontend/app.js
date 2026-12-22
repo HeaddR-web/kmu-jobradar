@@ -9,7 +9,7 @@ const API_BASE = window.location.protocol === "file:"
 /**
  * fetch-Wrapper, der das Session-Cookie immer mitschickt (auch wenn API_BASE
  * eine absolute URL ist, z. B. beim Öffnen über file://). Same-Origin sendet
- * Cookies ohnehin automatisch — credentials:'include' macht es robust.
+ * Cookies ohnehin automatisch, credentials:'include' macht es robust.
  * @param {string} url
  * @param {RequestInit} [options]
  * @returns {Promise<Response>}
@@ -28,7 +28,7 @@ function escapeHtml(str) {
 }
 
 /**
- * t-122: Gibt die URL nur zurück, wenn sie http(s) ist, sonst ''.
+ * Gibt die URL nur zurück, wenn sie http(s) ist, sonst ''.
  * Job-Links und Firmen-Websites stammen aus gecrawlten Seiten; ein
  * "javascript:"-Link würde per window.open/href im Dashboard ausgeführt.
  */
@@ -49,7 +49,7 @@ function openJobUrl(url) {
 }
 
 /**
- * Rendert ein kleines Herkunfts-Badge pro Job (U5/R5):
+ * Rendert ein kleines Herkunfts-Badge pro Job:
  * "Karriereseite" (lokales Hauptangebot) vs. "Bundesagentur" (Netz).
  * @param {string} source - "career_page" | "bundesagentur"
  * @returns {string} HTML-Span
@@ -64,11 +64,11 @@ function sourceBadge(source) {
         + `vertical-align:middle;white-space:nowrap;">${label}</span>`;
 }
 
-/** U4/R3: Badge für Personaldienstleister/Zeitarbeit (getaggt + im Ranking abgewertet). */
+/** Badge für Personaldienstleister/Zeitarbeit (getaggt + im Ranking abgewertet). */
 function staffingBadge(isStaffing) {
     if (!isStaffing) return "";
     const color = "var(--warning, #e67e22)";
-    return `<span class="origin-badge" title="Personaldienstleister/Zeitarbeit — der Job ist beim Kunden, nicht beim Vermittler. Im Ranking abgewertet." `
+    return `<span class="origin-badge" title="Personaldienstleister/Zeitarbeit, der Job ist beim Kunden, nicht beim Vermittler. Im Ranking abgewertet." `
         + `style="font-size:0.65rem;font-weight:600;color:${color};`
         + `border:1px solid ${color};border-radius:6px;padding:1px 5px;margin-left:6px;`
         + `vertical-align:middle;white-space:nowrap;">Zeitarbeit</span>`;
@@ -116,7 +116,7 @@ const state = {
     selectedJob: null,
     activeTaskId: null,
     searchRunning: false,
-    searchWs: null,          // aktiver Such-WebSocket, damit handleLogout ihn schließen kann (fe-1)
+    searchWs: null,          // aktiver Such-WebSocket, damit handleLogout ihn schließen kann
     _cachedAllJobs: null,    // ungefilterter Job-Cache für lokale Filter / Offline-Modus
     onboardingSkills: [],
     profileSkills: [],
@@ -169,7 +169,7 @@ function requestNotifyPermission() {
         if ("Notification" in window && Notification.permission === "default") {
             Notification.requestPermission().catch(() => {});
         }
-    } catch (e) { /* Notifications nicht unterstützt — egal, Toast reicht */ }
+    } catch (e) { /* Notifications nicht unterstützt, egal, Toast reicht */ }
 }
 
 /**
@@ -185,7 +185,7 @@ function notifyUser(title, body, type = "info") {
         if ("Notification" in window && Notification.permission === "granted") {
             new Notification(title, { body: body || "", icon: "" });
         }
-    } catch (e) { /* still fine — toast already shown */ }
+    } catch (e) { /* still fine, toast already shown */ }
 }
 
 // Claude-Style „Effort"-Raster: gedithertes Pixel-Grid + herumfliegende Partikel
@@ -347,7 +347,7 @@ function _reportChip(icon, value, label, muted = false) {
 /**
  * Zeigt den bleibenden Such-Report im Dashboard. Erscheint nach jedem Lauf und bleibt
  * stehen (kein Auto-Ausblenden), damit klar ist, DASS und MIT WELCHEM ERGEBNIS die
- * Suche endete — und bei 0 Treffern, WO es auf 0 fiel (Firmen/Stellen/Matching).
+ * Suche endete, und bei 0 Treffern, WO es auf 0 fiel (Firmen/Stellen/Matching).
  * @param {boolean} ok - true bei Abschluss, false bei Fehler.
  * @param {string} message - Schluss-/Fehlermeldung vom Backend.
  * @param {Object} [stats] - Trichter-Zahlen (companies, jobs_found, jobs_saved, jobs_skipped_low, job_count, min_score).
@@ -367,7 +367,7 @@ function renderSearchReport(ok, message, stats) {
     if (meta.radius) bits.push(`${meta.radius} km`);
     const when = new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
     const ctx = bits.length ? `„${bits.join(" · ")}" ` : "";
-    if (titleSpan) titleSpan.innerText = ok ? `Suchlauf fertig — ${ctx}(${when})` : `Suche fehlgeschlagen ${ctx}`;
+    if (titleSpan) titleSpan.innerText = ok ? `Suchlauf fertig: ${ctx}(${when})` : `Suche fehlgeschlagen ${ctx}`;
     box.style.borderLeftColor = ok ? "var(--purple, #8b5cf6)" : "var(--danger, #ef4444)";
 
     // Fehlerfall: nur die Meldung, kein Trichter.
@@ -399,7 +399,7 @@ function renderSearchReport(ok, message, stats) {
     if (funnel) {
         funnel.innerHTML = [
             _reportChip("layers", inventory, "lokale Stellen im Radius"),
-            _reportChip("bot", evaluated, "KI-bewertet"),
+            _reportChip("bot", evaluated, "bewertet"),
             _reportChip("check-circle-2", saved, "passend gespeichert"),
             skipped ? _reportChip("filter", skipped, `aussortiert (<${minScore}%)`, true) : "",
         ].join("");
@@ -408,7 +408,7 @@ function renderSearchReport(ok, message, stats) {
     // Diagnostischer Hinweis: WO fiel es auf 0?
     let msg;
     if (total > 0) {
-        msg = `✅ ${total} Treffer im Dashboard — viel Erfolg beim Durchschauen!`;
+        msg = `✅ ${total} Treffer im Dashboard, viel Erfolg beim Durchschauen!`;
     } else if (inventory === 0) {
         msg = "Im Umkreis wurden keine passenden Stellen gefunden. Tipp: den Radius vergrößern oder einen breiteren Beruf wählen.";
     } else if (saved === 0) {
@@ -551,7 +551,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     await proceedAfterAuth();
 });
 
-// --- AUTH: LOGIN / REGISTRIERUNG / LOGOUT (U2) ---
+// --- AUTH: LOGIN / REGISTRIERUNG / LOGOUT ---
 
 let authMode = "login"; // "login" | "register"
 
@@ -580,7 +580,7 @@ function switchAuthMode(mode) {
 
 /**
  * Verarbeitet das Auth-Formular (Login oder Registrierung) und leitet bei
- * Erfolg ins Onboarding bzw. — falls schon Jobs existieren — ins Dashboard.
+ * Erfolg ins Onboarding bzw., falls schon Jobs existieren, ins Dashboard.
  * @param {Event} event
  */
 async function handleAuthSubmit(event) {
@@ -644,7 +644,7 @@ async function handleLogout() {
     } catch (err) {
         console.error("Logout-Fehler:", err);
     }
-    // fe-1: Laufenden Such-WebSocket schließen, damit job_scored-Events von Nutzer A
+    // Laufenden Such-WebSocket schließen, damit job_scored-Events von Nutzer A
     // (Socket war server-seitig an dessen user_id gebunden) NICHT ins Dashboard von
     // Nutzer B einsickern. Da es eine SPA ist (kein Reload), überlebt der Socket sonst
     // Logout→Login. Zusätzlich allen suchbezogenen State zurücksetzen.
@@ -853,7 +853,7 @@ async function hasSavedJobs() {
 
 /**
  * Handles the onboarding form submission: collects form data, opens a WebSocket
- * connection for real-time progress updates, and triggers the deep-research pipeline.
+ * connection for real-time progress updates, and starts the search.
  * @param {Event} event - The form submit event.
  * @returns {Promise<void>}
  */
@@ -928,7 +928,7 @@ async function handleOnboarding(event) {
         );
     }
 
-    // 1. Direkt ins Dashboard — die Suche läuft ab jetzt im Hintergrund weiter.
+    // 1. Direkt ins Dashboard, die Suche läuft ab jetzt im Hintergrund weiter.
     //    Der Nutzer kann sofort stöbern und wird benachrichtigt, sobald sie fertig ist.
     state.searchRunning = true;
     // Such-Eckdaten für den Abschluss-Report festhalten (Begriff + Umkreis).
@@ -953,7 +953,7 @@ async function handleOnboarding(event) {
     // Verstecktes Terminal-Log für Fallback-/Debug-Ausgaben weiter befüllbar halten
     const terminal = document.getElementById("terminal-body");
     if (terminal) {
-        terminal.innerHTML = '<div class="log-line info">Verbinde mit Deep-Research Pipeline...</div>';
+        terminal.innerHTML = '<div class="log-line info">Verbinde mit dem Suchlauf...</div>';
     }
 
     // 2. Öffne WebSocket für Echtzeit-Fortschritt
@@ -966,7 +966,7 @@ async function handleOnboarding(event) {
     const wsProtocol = window.location.protocol === "https:" ? "wss" : "ws";
     const wsHost = window.location.protocol === "file:" ? "localhost:8000" : window.location.host;
     const ws = new WebSocket(`${wsProtocol}://${wsHost}/api/ws/progress`);
-    // Socket auf dem State ablegen, damit handleLogout ihn gezielt schließen kann (fe-1).
+    // Socket auf dem State ablegen, damit handleLogout ihn gezielt schließen kann.
     state.searchWs = ws;
 
     let wsConnected = false;
@@ -999,7 +999,7 @@ async function handleOnboarding(event) {
         clearTimeout(connectionTimeout);
         state.searchRunning = false;
         // Ohne Echtzeit-Kanal kann der Banner keinen Fortschritt zeigen → ehrlich melden.
-        setBgSearchDone(false, "Echtzeit-Verbindung fehlgeschlagen. Die Suche läuft evtl. weiter — Seite später neu laden.");
+        setBgSearchDone(false, "Echtzeit-Verbindung fehlgeschlagen. Die Suche läuft evtl. weiter, bitte die Seite später neu laden.");
         showToast("Keine Echtzeit-Verbindung zum Server. Läuft start.bat?", "error");
         startAPIPipeline();
     };
@@ -1092,7 +1092,7 @@ function appendLog(message, type = "info") {
  * @returns {void}
  */
 function updateProgress(data) {
-    // fe-1: Ist der Auth-Screen aktiv (keine eingeloggte Session sichtbar), darf ein
+    // Ist der Auth-Screen aktiv (keine eingeloggte Session sichtbar), darf ein
     // verspätet eintreffendes Event nie in die Auth-/Folge-Nutzer-Ansicht rendern.
     const authScreen = document.getElementById("auth-screen");
     if (authScreen && authScreen.classList.contains("active")) return;
@@ -1104,9 +1104,9 @@ function updateProgress(data) {
         return;
     }
 
-    // U6/R11: Einströmende Treffer noch WÄHREND des Laufs ans Dashboard hängen,
+    // Einströmende Treffer noch WÄHREND des Laufs ans Dashboard hängen,
     // statt erst bei `completed` alles auf einmal nachzuladen. Das Event ist pro
-    // Nutzer geroutet (Backend, U3) — der Client sieht nie fremde job_scored-Events.
+    // Nutzer geroutet (Backend), der Client sieht nie fremde job_scored-Events.
     if (data.type === "job_scored" && data.job) {
         appendStreamedJob(data.job);
         return;
@@ -1156,7 +1156,7 @@ function updateProgress(data) {
 
 /**
  * Appends a single streamed `job_scored` result to the dashboard live, before the
- * run finishes (U6/R11). De-dupes by URL so a re-scored job (backend upsert on
+ * run finishes. De-dupes by URL so a re-scored job (backend upsert on
  * (user_id, url)) updates in place instead of duplicating. The `completed` handler
  * later runs the authoritative fetchJobs() reconcile (sort/dedupe/freshness).
  * @param {Object} job - The lightweight job payload from the job_scored event.
@@ -1165,8 +1165,8 @@ function updateProgress(data) {
 function appendStreamedJob(job) {
     if (!job || !job.url) return;
 
-    // fe-1: Während der Auth-Screen aktiv ist (kein eingeloggter Nutzer sichtbar) keine
-    // Jobs rendern — so kann ein verspätetes Event nie in die Auth-/Folge-Nutzer-Ansicht.
+    // Während der Auth-Screen aktiv ist (kein eingeloggter Nutzer sichtbar) keine
+    // Jobs rendern, so kann ein verspätetes Event nie in die Auth-/Folge-Nutzer-Ansicht.
     const authScreen = document.getElementById("auth-screen");
     if (authScreen && authScreen.classList.contains("active")) return;
 
@@ -1175,14 +1175,14 @@ function appendStreamedJob(job) {
     const merged = {
         // Default-Felder, damit Renderer (Screener/Kanban/Dashboard) nicht auf
         // fehlende Werte stolpern; das finale fetchJobs() füllt den Rest nach.
-        // fe-3: id ist nur Fallback — die echte persistierte job.id aus dem Payload
+        // id ist nur Fallback, die echte persistierte job.id aus dem Payload
         // (via ...job) überschreibt diesen Default, damit Zeilen-Aktionen
         // (openModal/changeJobStatus/Drag) den richtigen Job treffen.
         id: null,
         company_city: "",
         created_at: new Date().toISOString(),
         fit_score: 0,
-        // U4: dieselbe Vermittler-Demotion wie der finale fetchJobs-Reconcile, damit ein
+        // dieselbe Vermittler-Demotion wie der finale fetchJobs-Reconcile, damit ein
         // Zeitarbeit-Treffer schon live korrekt einsortiert ist (nicht erst nach Abschluss).
         display_score: Math.max(0, (job.fit_score || 0) - (job.is_staffing ? 15 : 0)),
         source_count: 1,
@@ -1191,8 +1191,8 @@ function appendStreamedJob(job) {
         ...job,
     };
 
-    // fe-3: Echte id absichern. Bevorzuge eine vorhandene id aus dem Payload; sonst eine
-    // schon zuvor erfasste id der bestehenden Karte. Nur als Fallback null — ein späteres
+    // Echte id absichern. Bevorzuge eine vorhandene id aus dem Payload; sonst eine
+    // schon zuvor erfasste id der bestehenden Karte. Nur als Fallback null, ein späteres
     // Event ohne/mit null-id darf eine bereits gültige id nicht überschreiben.
     if (job.id == null && idx >= 0 && state.jobs[idx] && state.jobs[idx].id != null) {
         merged.id = state.jobs[idx].id;
@@ -1204,7 +1204,7 @@ function appendStreamedJob(job) {
         state.jobs.push(merged);
     }
 
-    // Nur den aktuell sichtbaren Tab neu zeichnen — günstig und live.
+    // Nur den aktuell sichtbaren Tab neu zeichnen, günstig und live.
     if (state.activeTab === TABS.DASHBOARD) renderDashboard();
     else if (state.activeTab === TABS.SCREENER) renderScreener();
     else if (state.activeTab === TABS.KANBAN) renderKanban();
@@ -1323,7 +1323,7 @@ async function fetchUserProfile() {
  * @returns {Promise<void>}
  */
 async function changeJobStatus(jobId, newStatus) {
-    // fe-3: Null/NaN-id darf nie ein Status-Update am falschen/keinem Job auslösen.
+    // Null/NaN-id darf nie ein Status-Update am falschen/keinem Job auslösen.
     if (jobId == null || jobId === 'null' || (typeof jobId === 'number' && Number.isNaN(jobId))) return;
     const job = state.jobs.find(j => String(j.id) === String(jobId));
     if (!job) return;
@@ -1412,7 +1412,7 @@ function renderDashboard() {
                 </div>
             </div>
             <div class="rec-actions" style="margin-left: auto; display: flex; align-items: center; gap: 12px; z-index: 10;">
-                <button class="action-btn rec-eye-btn" title="KI-Analyse ansehen" style="background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; padding: 6px; cursor: pointer;">
+                <button class="action-btn rec-eye-btn" title="Bewertung ansehen" style="background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; padding: 6px; cursor: pointer;">
                     <i data-lucide="eye" style="width: 16px; height: 16px; color: var(--text-main);"></i>
                 </button>
                 <i data-lucide="external-link" class="text-muted" style="width: 16px; height: 16px;"></i>
@@ -1558,7 +1558,7 @@ function renderKanban() {
  * @returns {void}
  */
 function handleDragStart(e, jobId) {
-    // fe-3: Karten mit null/NaN-id (z.B. noch unvollständig gestreamt) nicht ziehbar —
+    // Karten mit null/NaN-id (z.B. noch unvollständig gestreamt) nicht ziehbar,
     // sonst landet ein leerer/falscher Wert im DataTransfer und der Drop trifft daneben.
     if (jobId == null || jobId === 'null' || (typeof jobId === 'number' && Number.isNaN(jobId))) {
         e.preventDefault();
@@ -1578,7 +1578,7 @@ function handleDragStart(e, jobId) {
  */
 function allowDrop(e) {
     e.preventDefault();
-    // dropEffect explizit setzen — sonst lehnen manche Browser den Drop ab,
+    // dropEffect explizit setzen, sonst lehnen manche Browser den Drop ab,
     // obwohl effectAllowed="move" gesetzt ist (Karte „springt zurück").
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     const cards = e.currentTarget;
@@ -1610,7 +1610,7 @@ function handleDrop(e, targetStatus) {
     // Entferne Drag-Over-Feedback von allen Spalten
     document.querySelectorAll('.kanban-cards').forEach(c => c.classList.remove('drag-over'));
     document.querySelectorAll('.kanban-card.dragging').forEach(c => c.classList.remove('dragging'));
-    // fe-3: id robust parsen und null/NaN abfangen, bevor ein Status-Update am
+    // id robust parsen und null/NaN abfangen, bevor ein Status-Update am
     // falschen/keinem Job ausgelöst wird.
     const raw = e.dataTransfer.getData("text/plain");
     const jobId = parseInt(raw, 10);
@@ -1639,7 +1639,7 @@ function fillProfileFields() {
         profileNameEl.innerText = state.userProfile.name || state.userProfile.profession || "Kandidat";
     }
 
-    // Header KI-Fokus Filter vorbefüllen, falls leer
+    // Fokus-Filter im Kopf vorbefüllen, falls leer
     const roleFilter = document.getElementById("target-role-filter");
     if (roleFilter && !roleFilter.value) {
         roleFilter.value = state.userProfile.profession || "";
@@ -1700,7 +1700,7 @@ async function saveUserProfile() {
         languages: state.userProfile?.languages || ["Deutsch"],
         experience_summary: state.userProfile?.experience_summary || "",
         experience_level: experienceSelect ? experienceSelect.value : "",
-        // Clientseitig auf 500 Zeichen begrenzt; serverseitig erneut hart gekappt (U4)
+        // Clientseitig auf 500 Zeichen begrenzt; serverseitig erneut hart gekappt
         priorities_text: prioritiesInput ? prioritiesInput.value.trim().slice(0, 500) : ""
     };
 
@@ -1800,7 +1800,7 @@ function handleCompanyFilter(val) {
 }
 
 /**
- * Handles the city text filter input. Client-side only — no API call needed.
+ * Handles the city text filter input. Client-side only, no API call needed.
  * @param {string} val - The city name filter string.
  */
 function handleCityFilter(val) {
@@ -1809,7 +1809,7 @@ function handleCityFilter(val) {
 }
 
 /**
- * Handles the sort dropdown change. Client-side only — no API call needed.
+ * Handles the sort dropdown change. Client-side only, no API call needed.
  * @param {string} val - The selected sort order value.
  */
 function handleSortFilter(val) {
@@ -1862,7 +1862,7 @@ function applyLocalFiltersAndRender() {
  * @returns {void}
  */
 function openModal(jobId) {
-    // fe-3: Null/NaN-id darf nie auf einen (falschen) Job wirken.
+    // Null/NaN-id darf nie auf einen (falschen) Job wirken.
     if (jobId == null || jobId === 'null' || (typeof jobId === 'number' && Number.isNaN(jobId))) return;
     const job = state.jobs.find(j => String(j.id) === String(jobId));
     if (!job) return;
@@ -1964,7 +1964,7 @@ function closeModal() {
 }
 
 /**
- * Switches between tabs within the detail modal (e.g. KI-Analyse vs. Stellentext).
+ * Switches between tabs within the detail modal (e.g. Bewertung und Stellentext).
  * @param {Event} event - The click event from the tab button.
  * @param {string} contentId - The DOM id of the modal tab content to activate.
  * @returns {void}
@@ -2096,7 +2096,7 @@ function renderActivityTimeline() {
 }
 
 // ==========================================================================
-// KI-SCORES RECALCULATION ENGINE (DYNAMISCHES MATCH-FILTERING)
+// NEUBERECHNUNG DER SCORES NACH FOKUS
 // ==========================================================================
 
 /**
@@ -2143,7 +2143,7 @@ async function recalculateScores() {
         // 2. Aktiven Tab neu rendern, um die neuen Scores anzuzeigen
         switchTab(state.activeTab);
         
-        showToast(`KI-Fit-Scores wurden erfolgreich auf '${targetRole}' angepasst!`, "success");
+        showToast(`Die Bewertung richtet sich jetzt nach „${targetRole}“.`, "success");
     } catch (e) {
         console.error("Fehler bei der Score-Neuberechnung:", e);
         showToast(`Fehler beim Aktualisieren der Scores: ${e.message}`, "error");
@@ -2206,7 +2206,7 @@ function showClarificationModal(originalProfession, suggestions, onProceed, isFa
     const desc = document.createElement("p");
     desc.style.cssText = "color: var(--text-muted); font-size: 0.95rem; line-height: 1.5;";
     desc.innerHTML = isFamily
-        ? `Deine Eingabe <strong style="color: #fff;">"${escapeHtml(originalProfession)}"</strong> deckt mehrere verwandte Rollen ab. Wir suchen die <strong style="color:#fff;">ganze Familie zusammen</strong> und ranken nach deinem Profil — du musst dich nicht festlegen. Optional kannst du auf eine Variante eingrenzen:`
+        ? `Deine Eingabe <strong style="color: #fff;">"${escapeHtml(originalProfession)}"</strong> deckt mehrere verwandte Rollen ab. Wir suchen die <strong style="color:#fff;">ganze Familie zusammen</strong> und ranken nach deinem Profil, du musst dich nicht festlegen. Optional kannst du auf eine Variante eingrenzen:`
         : `Deine Eingabe <strong style="color: #fff;">"${escapeHtml(originalProfession)}"</strong> ist mehrdeutig. Welches Berufsbild meintest du?`;
 
     const list = document.createElement("div");

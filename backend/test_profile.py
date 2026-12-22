@@ -24,13 +24,14 @@ import database
 _tmp_dir = tempfile.mkdtemp(prefix="jobradar_test_profile_")
 database.DB_PATH = Path(_tmp_dir) / "test_profile.db"
 
-import migrations  # noqa: E402
+import migrations
+
 migrations.run_migrations()
 
-import auth  # noqa: E402
-import main  # noqa: E402
-import matching_engine  # noqa: E402
-from matching_engine import MatchingEngine, JobFitEvaluation  # noqa: E402
+import auth
+import main
+import matching_engine
+from matching_engine import JobFitEvaluation, MatchingEngine
 
 PASS = 0
 FAIL = 0
@@ -70,20 +71,20 @@ def _create_user(email):
 
 
 def _save_profile(user_id, **overrides):
-    """Ruft den echten Save-Endpunkt auf; Recalc (Gemini) wird stillgelegt."""
-    req_kwargs = dict(
-        name="Test Person",
-        email="p@example.com",
-        skills=["Python", "SQL"],
-        profession="Data Analyst",
-        city="Düsseldorf",
-        radius_km=30,
-        work_model="hybrid",
-        languages=["Deutsch"],
-        experience_summary="5 Jahre Analytics.",
-        experience_level="Senior",
-        priorities_text="Mir ist wichtig: flexible Arbeitszeiten und wenig Reisen.",
-    )
+    """Ruft den echten Save-Endpunkt auf; die Neubewertung wird stillgelegt."""
+    req_kwargs = {
+        "name": "Test Person",
+        "email": "p@example.com",
+        "skills": ["Python", "SQL"],
+        "profession": "Data Analyst",
+        "city": "Düsseldorf",
+        "radius_km": 30,
+        "work_model": "hybrid",
+        "languages": ["Deutsch"],
+        "experience_summary": "5 Jahre Analytics.",
+        "experience_level": "Senior",
+        "priorities_text": "Mir ist wichtig: flexible Arbeitszeiten und wenig Reisen.",
+    }
     req_kwargs.update(overrides)
     req = main.UserProfileSaveRequest(**req_kwargs)
 
@@ -185,7 +186,7 @@ def test_freetext_stays_local_without_gemini():
             "experience_level": "Senior",
             "priorities_text": sentinel,
         }
-        ev = asyncio.run(MatchingEngine.evaluate_fit_with_llm(
+        ev = asyncio.run(MatchingEngine.evaluate_fit(
             "Wir suchen einen Data Analyst (m/w/d).", profile, job_city="Düsseldorf"
         ))
     finally:
@@ -196,7 +197,7 @@ def test_freetext_stays_local_without_gemini():
     _check(not hasattr(matching_engine, "genai"), "matching_engine importiert google.genai nicht mehr")
     _check(erzeugt == [], "Trotz gesetztem Key wird kein Gemini-Client erzeugt")
     _check(isinstance(ev, JobFitEvaluation), "Bewertung liefert ein JobFitEvaluation (regelbasiert)")
-    _check(sentinel not in json.dumps(ev.dict(), ensure_ascii=False),
+    _check(sentinel not in json.dumps(ev.model_dump(), ensure_ascii=False),
            "Freitext taucht nicht ungefiltert im Bewertungsergebnis auf")
 
 

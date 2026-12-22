@@ -1,8 +1,10 @@
 import sqlite3
+
 from database import get_db
 from matching_engine import MatchingEngine
 
-def cleanup_database():
+
+def cleanup_database() -> None:
     print("[DB Cleanup] Starte Altdatenbank-Deduplizierung & URL-Normalisierungs-Säuberungsskript...")
     with get_db() as conn:
         cursor = conn.cursor()
@@ -21,7 +23,7 @@ def cleanup_database():
                 original_url = job["url"]
                 normalized = MatchingEngine.normalize_url(original_url)
                 if original_url and not normalized:
-                    # t-122: keine http(s)-URL (z.B. javascript:). Nicht auf "" setzen,
+                    # Keine http(s)-URL (z.B. javascript:). Nicht auf "" setzen,
                     # sonst kollidiert die zweite solche Zeile an UNIQUE(user_id, url)
                     # und würde unten still gelöscht. Zeile bleibt, get_jobs leert den Link.
                     unsicher_count += 1
@@ -42,8 +44,8 @@ def cleanup_database():
                 conn.commit()
                 print(f"[DB Cleanup] URLs von {updated_count} Jobs normalisiert und {deleted_count} direkte Duplikate bereinigt.")
 
-            # Nach URL-Normalisierung erneut laden — inkl. user_id, damit die
-            # Deduplizierung NUR innerhalb desselben Nutzers wirkt (U3-Isolation):
+            # Nach URL-Normalisierung erneut laden, inkl. user_id, damit die
+            # Deduplizierung NUR innerhalb desselben Nutzers wirkt:
             # ein Job von Nutzer A darf nie wegen Ähnlichkeit zu Nutzer B gelöscht werden.
             cursor.execute("SELECT id, user_id, company_id, title, raw_text, parsed_json, fit_score, matching_reasons, url, status, created_at FROM jobs")
             rows = cursor.fetchall()
@@ -54,7 +56,7 @@ def cleanup_database():
             for job in jobs:
                 jobs_by_user.setdefault(job.get("user_id"), []).append(job)
 
-            unique_ids = set()
+            unique_ids: set[int] = set()
             for user_jobs in jobs_by_user.values():
                 for j in MatchingEngine.deduplicate_jobs(user_jobs, threshold=0.75):
                     unique_ids.add(j["id"])
@@ -67,8 +69,9 @@ def cleanup_database():
 
             conn.commit()
             print(f"[DB Cleanup] Säuberung beendet. Insgesamt {deleted_count} Duplikate gelöscht. {len(unique_ids)} einzigartige Jobs verbleiben.")
-        except Exception as e:
-            print(f"[DB Cleanup Error] {e}")
+        except sqlite3.Error as e:
+            conn.rollback()
+            print(f"[DB Cleanup] Abgebrochen, offene Änderungen verworfen: {e}")
 
 if __name__ == "__main__":
     cleanup_database()

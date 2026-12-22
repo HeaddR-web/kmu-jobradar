@@ -1,13 +1,13 @@
 import asyncio
 import logging
 import re
-from datetime import datetime, timedelta, timezone
-from typing import Coroutine, Dict, List, Union
-from urllib.parse import quote, urlsplit, urlunsplit, parse_qsl, urlencode
+from collections.abc import Coroutine
+from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from ats_router import make_guarded_client
+from egress import make_guarded_client
 from job_title import NO_TITLE
 from matching_engine import UNKNOWN_EMPLOYER, is_aggregator_url, is_trusted_ats_url
 
@@ -31,20 +31,20 @@ def _strip_tracking(url: str) -> str:
         kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
                 if k.lower() not in _TRACKING_PARAMS]
         return urlunsplit(parts._replace(query=urlencode(kept)))
-    except Exception:
+    except ValueError:
         return url
 
 
 async def resolve_live_url(url: str, timeout: float = 4.0) -> str:
-    """Prüft Erreichbarkeit und gibt die bereinigte FINALE URL zurück — oder "".
+    """Prüft Erreichbarkeit und gibt die bereinigte FINALE URL zurück, oder "".
 
     Folgt Redirects und liefert die Ziel-URL (`resp.url`) ohne Tracking-Parameter,
     damit der Nutzer direkt auf der „letzten" Bewerbungsseite landet statt auf einem
-    Redirector/Tracking-Link. Gibt "" zurück, wenn der Link tot/unerreichbar ist —
+    Redirector/Tracking-Link. Gibt "" zurück, wenn der Link tot/unerreichbar ist,
     lenient: nur 404/410/5xx/Verbindungsfehler gelten als tot (401/403/405/429 =
     lebt, im Browser erreichbar). Ersetzt das frühere ``url_is_alive`` (das nur einen
     bool lieferte). ``verify=False`` wie beim CareerCrawler (viele deutsche KMU-Seiten
-    haben kaputte TLS-Zertifikate — vom Nutzer freigegebener Tradeoff). Der Client
+    haben kaputte TLS-Zertifikate, vom Nutzer freigegebener Tradeoff). Der Client
     verbindet nur auf öffentliche Adressen, auch nach Umleitungen."""
     if not url or not isinstance(url, str) or not url.startswith(("http://", "https://")):
         return ""
@@ -55,18 +55,18 @@ async def resolve_live_url(url: str, timeout: float = 4.0) -> str:
                 resp = await client.head(url, headers=headers)
                 if resp.status_code == 405:  # HEAD nicht erlaubt → GET versuchen
                     resp = await client.get(url, headers=headers)
-            except Exception:
+            except httpx.HTTPError:  # manche Server brechen bei HEAD ab
                 resp = await client.get(url, headers=headers)
             if resp.status_code in (404, 410) or resp.status_code >= 500:
                 return ""
             final = _strip_tracking(str(resp.url) or url)  # finale URL nach Redirects, bereinigt
             # Auch NACH Redirects kein Aggregator: manche Redirector (z.B. persy.jobs)
-            # leiten auf xing/stepstone weiter — dann "" liefern, der Aufrufer bleibt
-            # bei der bezahlungsneutralen BA-Detailseite (R4/AE1).
+            # leiten auf xing/stepstone weiter, dann "" liefern, der Aufrufer bleibt
+            # bei der bezahlungsneutralen BA-Detailseite.
             if is_aggregator_url(final):
                 return ""
             return final
-    except Exception:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
         return ""
 
 
@@ -76,11 +76,11 @@ def _calculate_expiry(published_date: str, days: int = 60) -> str:
         if published_date:
             pub = datetime.fromisoformat(published_date.replace("Z", "+00:00"))
             if pub.tzinfo is None:
-                pub = pub.replace(tzinfo=timezone.utc)
+                pub = pub.replace(tzinfo=UTC)
             return (pub + timedelta(days=days)).isoformat()
-    except Exception:
-        pass
-    return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+    except ValueError:
+        logger.debug("Unlesbares Veröffentlichungsdatum: %r", published_date)
+    return (datetime.now(UTC) + timedelta(days=days)).isoformat()
 
 
 class PortalUnavailable(Exception):
@@ -100,7 +100,7 @@ class BundesagenturClient:
         "X-API-Key": "jobboerse-jobsuche",
     }
 
-    # Deckel für die standort-first-Abfrage (U1/KTD3): nicht das ganze Inventar (~6000+)
+    # Deckel für die standort-first-Abfrage: nicht das ganze Inventar (~6000+)
     # holen, sondern den Kopf der Liste. Tunbar; Recall/Kosten-Tradeoff (siehe Plan-Risks).
     BA_LOCATION_MAX_RESULTS = 400
 
@@ -131,7 +131,6 @@ class BundesagenturClient:
     @classmethod
     def _city_to_plz(cls, city: str) -> str:
         """Konvertiert einen Stadtnamen in eine PLZ für die BA API."""
-        import re
         normalized = city.lower().strip()
         normalized = re.sub(r'[äÄ]', 'ae', normalized)
         normalized = re.sub(r'[öÖ]', 'oe', normalized)
@@ -150,7 +149,7 @@ class BundesagenturClient:
         return ""
 
     @classmethod
-    def _parse_stellenangebot(cls, s: Dict, fallback_city: str) -> Dict:
+    def _parse_stellenangebot(cls, s: dict, fallback_city: str) -> dict:
         """Wandelt einen Eintrag der ``ergebnisliste`` in das interne Job-Dict."""
         ref_nr = s.get("referenznummer") or ""
         arbeitgeber = s.get("firma") or UNKNOWN_EMPLOYER
@@ -190,7 +189,7 @@ class BundesagenturClient:
         # Link-Wahl (fail-safe gegen tote Links): externeURL NUR direkt zeigen, wenn
         # es ein bekannter, direkter Arbeitgeber-/ATS-Host ist. Aggregatoren und
         # unbekannte/volatile Job-Portale (z.B. online-stellenmarkt.net, das 404t)
-        # NICHT verlinken — stattdessen die stabile BA-Detailseite (löst zu 200 auf).
+        # NICHT verlinken, stattdessen die stabile BA-Detailseite (löst zu 200 auf).
         if externe_url and is_trusted_ats_url(externe_url) and not is_aggregator_url(externe_url):
             url = externe_url            # vertrauenswürdiger Direkt-Link zum Arbeitgeber
         elif ba_url:
@@ -219,13 +218,13 @@ class BundesagenturClient:
         }
 
     @classmethod
-    async def _fetch(cls, params: Dict, city: str, radius_km: int, page_size: int, max_results: int) -> List[Dict]:
+    async def _fetch(cls, params: dict, city: str, radius_km: int, page_size: int, max_results: int) -> list[dict]:
         """Blättert durch die Trefferliste, höchstens bis ``max_results``.
 
         Scheitert schon die erste Seite, ist das ein Ausfall (``PortalUnavailable``) und
         kein leeres Ergebnis. Bei späteren Seiten bleiben die bisherigen Treffer.
         """
-        jobs: List[Dict] = []
+        jobs: list[dict] = []
         page = 1  # BA API ist 1-basiert
         params = {
             "wo": cls._city_to_plz(city) or city,  # PLZ bevorzugen, sonst Stadtname als Fallback
@@ -257,23 +256,23 @@ class BundesagenturClient:
         return jobs[:max_results]
 
     @classmethod
-    async def search_jobs(cls, keyword: str, city: str, radius_km: int, max_results: int = 100) -> List[Dict]:
+    async def search_jobs(cls, keyword: str, city: str, radius_km: int, max_results: int = 100) -> list[dict]:
         """Sucht nach einem Stichwort, ohne Zeitarbeit."""
         jobs = await cls._fetch({"was": keyword, "zeitarbeit": "false"}, city, radius_km, 50, max_results)
         logger.info("[Bundesagentur] %d Stellen gefunden für '%s' in '%s'", len(jobs), keyword, city)
         return jobs
 
     @classmethod
-    async def search_jobs_by_location(cls, city: str, radius_km: int, max_results: int = None,
-                                      berufsfeld: str = None) -> List[Dict]:
-        """Standort-first (U1/KTD1+KTD5): holt das lokale BA-Inventar per Ort+Radius OHNE
+    async def search_jobs_by_location(cls, city: str, radius_km: int, max_results: int | None = None,
+                                      berufsfeld: str | None = None) -> list[dict]:
+        """Standort-first: holt das lokale BA-Inventar per Ort+Radius OHNE
         Berufs-Stichwort und OHNE `zeitarbeit`-Filter. Der Beruf wird nachgelagert zum
         Ranking-Signal (nicht Quellfilter); Vermittler werden in der Pipeline getaggt/
-        abgewertet (U4), nicht serverseitig weggefiltert (sonst R3 gebrochen).
+        abgewertet, nicht serverseitig weggefiltert.
 
         `berufsfeld` (optional, aber empfohlen): grenzt serverseitig auf ein BA-Berufsfeld
         ein (z. B. „Informatik"). Ohne Begriff ist die Orts-Abfrage nach Aktualität sortiert
-        (kein Sort-Param) und der `max_results`-Deckel würde Nischenrollen wegschneiden —
+        (kein Sort-Param) und der `max_results`-Deckel würde Nischenrollen wegschneiden,
         deshalb fragt die Pipeline pro gemapptem Berufsfeld ab (siehe berufsfeld_map) und
         vereinigt, statt das volle Inventar zu deckeln.
         """
@@ -286,7 +285,7 @@ class BundesagenturClient:
         return jobs
 
 
-async def _merge_queries(queries: List[Coroutine]) -> List[Dict]:
+async def _merge_queries(queries: list[Coroutine]) -> list[dict]:
     """Führt die Abfragen parallel aus und vereinigt ihre Treffer.
 
     Einzelne Ausfälle werden protokolliert. Fallen alle aus, wird der erste weitergereicht.
@@ -297,10 +296,10 @@ async def _merge_queries(queries: List[Coroutine]) -> List[Dict]:
         raise failures[0]
     for failure in failures:
         logger.warning("[Portale] Eine Abfrage schlug fehl: %s", failure)
-    return [job for r in results if not isinstance(r, Exception) for job in r]
+    return [job for r in results if isinstance(r, list) for job in r]
 
 
-async def fetch_portal_jobs(keywords: Union[str, List[str]], city: str, radius_km: int, max_per_portal: int = 100) -> List[Dict]:
+async def fetch_portal_jobs(keywords: str | list[str], city: str, radius_km: int, max_per_portal: int = 100) -> list[dict]:
     """
     Fragt die Bundesagentur für jeden Suchbegriff parallel ab und gibt die
     kombinierten, URL-deduplizierten Ergebnisse zurück.
@@ -320,7 +319,7 @@ async def fetch_portal_jobs(keywords: Union[str, List[str]], city: str, radius_k
 
     # URL-Dedup über alle Quellen/Keywords (die Haupt-Dedup mit Fuzzy folgt später)
     seen_urls = set()
-    deduped: List[Dict] = []
+    deduped: list[dict] = []
     for j in combined:
         u = j.get("url", "")
         if u and u in seen_urls:
@@ -333,12 +332,12 @@ async def fetch_portal_jobs(keywords: Union[str, List[str]], city: str, radius_k
     return deduped
 
 
-async def fetch_local_inventory(berufsfelder: List[str], city: str, radius_km: int,
-                                per_field: int = 150) -> List[Dict]:
-    """Berufsfeld-first (U2): holt das lokale BA-Inventar pro gemapptem Berufsfeld
+async def fetch_local_inventory(berufsfelder: list[str], city: str, radius_km: int,
+                                per_field: int = 150) -> list[dict]:
+    """Berufsfeld-first: holt das lokale BA-Inventar pro gemapptem Berufsfeld
     (Orts-Abfrage ohne Stichwort/zeitarbeit) und vereinigt URL-dedupliziert. So bleibt
     der Kandidaten-Pool thematisch passend und klein genug fürs vollständige Ranking,
-    statt das ganze Recency-sortierte Inventar zu deckeln (siehe Plan-Gate/KTD5).
+    statt das ganze Recency-sortierte Inventar zu deckeln.
     """
     if not berufsfelder:
         return []
@@ -348,7 +347,7 @@ async def fetch_local_inventory(berufsfelder: List[str], city: str, radius_km: i
     ])
 
     seen_urls = set()
-    deduped: List[Dict] = []
+    deduped: list[dict] = []
     for j in combined:
         u = j.get("url", "")
         # Leere URL überspringen: würde sonst bei ON CONFLICT(user_id, '') andere
@@ -363,7 +362,7 @@ async def fetch_local_inventory(berufsfelder: List[str], city: str, radius_km: i
     return deduped
 
 
-def extract_unique_companies(portal_jobs: List[Dict]) -> List[str]:
+def extract_unique_companies(portal_jobs: list[dict]) -> list[str]:
     """Extrahiert eindeutige Firmennamen aus Portal-Job-Ergebnissen für zusätzliches Crawling."""
     seen = set()
     names = []

@@ -1,24 +1,29 @@
 name: Tests
-on: [push]
+on: [push, pull_request]
 permissions:
   contents: read
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
-      - run: pip install -r requirements.txt
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Linter
+        run: ruff check .
+      - name: Typen
+        run: mypy
       # Alle Tests ohne Netzzugriff. Die Live-Tests (test_e2e_live.py,
       # test_egress_live.py) laufen nur von Hand.
-      - name: Offline-Tests
+      - name: Offline-Tests mit Abdeckung
         run: |
           fehler=0
           for t in test_*.py; do
@@ -26,7 +31,10 @@ jobs:
             args=""
             [ "$t" = test_quality.py ] && args="--unit"
             echo "::group::$t"
-            python "$t" $args || { echo "::error::$t fehlgeschlagen"; fehler=1; }
+            coverage run --append "$t" $args || { echo "::error::$t fehlgeschlagen"; fehler=1; }
             echo "::endgroup::"
           done
+          coverage report
           exit $fehler
+      - name: Sabotage (absichtlich kaputte Fassungen)
+        run: python sabotage.py

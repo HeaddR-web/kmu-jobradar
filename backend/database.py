@@ -1,9 +1,9 @@
 import logging
 import os
 import sqlite3
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Generator
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +84,7 @@ def init_db() -> None:
         )
     """)
 
-    # 3b. Sessions für die server-seitige Login-Session mit echter Revocation (U2).
+    # 3b. Sessions für die server-seitige Login-Session mit echter Revocation.
     # Es wird nur der Hash des opaken Tokens gespeichert (das Klartext-Token lebt
     # ausschließlich im HttpOnly-Cookie). Logout setzt revoked_at -> ein
     # gestohlenes Cookie ist danach sofort ungültig (nicht erst bei Ablauf).
@@ -103,8 +103,7 @@ def init_db() -> None:
         "CREATE INDEX IF NOT EXISTS idx_sessions_token_hash ON sessions(token_hash)"
     )
     
-    # 4. FTS5 Virtuelle Tabelle für ultraschnelle, relevante Volltextsuche
-    # FTS5 erlaubt es uns, Suchen wie MATCH 'React AND (Senior OR Lead)' performant durchzuführen.
+    # 4. Virtuelle FTS5-Tabelle für die Volltextsuche
     cursor.execute("""
         CREATE VIRTUAL TABLE IF NOT EXISTS jobs_fts USING fts5(
             title,
@@ -141,18 +140,19 @@ def init_db() -> None:
         "ALTER TABLE jobs ADD COLUMN salary_max INTEGER",
         "ALTER TABLE jobs ADD COLUMN source_count INTEGER DEFAULT 1",
         "ALTER TABLE jobs ADD COLUMN expires_at TEXT",
-        # Herkunft (U5/R5): career_page | bundesagentur. Auf frischen/Alt-DBs additiv,
+        # Herkunft: career_page | bundesagentur. Auf frischen/Alt-DBs additiv,
         # der Mehrnutzer-Rebuild (migrations.py) legt die Spalte ebenfalls an.
         "ALTER TABLE jobs ADD COLUMN source TEXT",
     ]:
         try:
             cursor.execute(col_sql)
-        except Exception:
-            pass  # Spalte existiert bereits
+        except sqlite3.OperationalError as e:
+            if "duplicate column name" not in str(e):
+                raise
 
     # FTS-Index nur aufbauen wenn Jobs vorhanden (verhindert unnötigen Scan beim ersten Start).
     # mig-3: Auf einer noch nicht migrierten Alt-DB (user_version == 0) den Rebuild
-    # ÜBERSPRINGEN — run_migrations() ruft init_db() zuerst auf und baut den FTS-Index
+    # ÜBERSPRINGEN, run_migrations() ruft init_db() zuerst auf und baut den FTS-Index
     # am Migrationsende ohnehin neu auf. Ein Rebuild hier über die volle Alttabelle wäre
     # doppelte Arbeit. Für bereits migrierte DBs (version >= 1) bleibt der Rebuild aktiv.
     # user_version wird direkt gelesen (kein Import aus migrations.py -> kein Zyklus).

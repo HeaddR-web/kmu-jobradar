@@ -1,15 +1,15 @@
 """Passwort-Hashing und -Verifikation.
 
-Nutzt ``hashlib.scrypt`` aus der Standardbibliothek — ein adaptiver, gesalzener
+Nutzt ``hashlib.scrypt`` aus der Standardbibliothek, ein adaptiver, gesalzener
 KDF (RFC 7914). Bewusst keine externe Abhängigkeit: passlib/bcrypt sind unter
 Python 3.14 fragil; scrypt ist stdlib und erfüllt die Sicherheitsanforderung
 (gesalzen, speicher-hart, kein simples SHA).
 
-Dieses Modul liefert die Hash-Primitive (seit U1) und die komplette
-Auth-Schicht aus U2: Registrierung, Login, server-seitige Sessions mit echter
+Dieses Modul liefert die Hash-Primitive und die komplette
+Auth-Schicht: Registrierung, Login, server-seitige Sessions mit echter
 Revocation, das ``current_user``-Dependency und ein einfaches IP-Rate-Limit.
 
-Session-Modell (U2, KTD1): Beim Login wird ein opakes Zufallstoken
+Session-Modell: Beim Login wird ein opakes Zufallstoken
 (``secrets.token_urlsafe``) erzeugt. In der DB liegt nur sein SHA-256-Hash
 (Tabelle ``sessions``); das Klartext-Token lebt ausschließlich im HttpOnly-Cookie.
 ``current_user`` löst Cookie -> Session -> ``user_id`` auf und weist widerrufene
@@ -22,14 +22,14 @@ import hmac
 import os
 import secrets
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from fastapi import Cookie, HTTPException, Response
 
 from database import get_db_connection
 
 # scrypt-Parameter (RFC 7914). N muss eine Zweierpotenz sein.
-_SCRYPT_N = 2 ** 14  # 16384 — interaktiver Default, ~16 MB Speicher
+_SCRYPT_N = 2 ** 14  # 16384, interaktiver Default, ~16 MB Speicher
 _SCRYPT_R = 8
 _SCRYPT_P = 1
 _SALT_BYTES = 16
@@ -81,7 +81,7 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 # ==========================================================================
-# SESSIONS (U2): opakes Token im HttpOnly-Cookie, Hash + Revocation in der DB
+# SESSIONS: opakes Token im HttpOnly-Cookie, Hash + Revocation in der DB
 # ==========================================================================
 
 SESSION_COOKIE_NAME = "jr_session"
@@ -103,7 +103,7 @@ def create_session(user_id: int) -> str:
     Nur der Hash landet in der DB; das zurückgegebene Token gehört ins Cookie.
     """
     token = secrets.token_urlsafe(32)
-    expires_at = datetime.now(timezone.utc) + _SESSION_TTL
+    expires_at = datetime.now(UTC) + _SESSION_TTL
     conn = get_db_connection()
     try:
         conn.execute(
@@ -124,7 +124,7 @@ def revoke_session(token: str) -> None:
     try:
         conn.execute(
             "UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
-            (datetime.now(timezone.utc).isoformat(), _hash_token(token)),
+            (datetime.now(UTC).isoformat(), _hash_token(token)),
         )
         conn.commit()
     finally:
@@ -156,8 +156,8 @@ def resolve_session(token: str | None) -> int | None:
     try:
         exp = datetime.fromisoformat(expires_at)
         if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-        if exp <= datetime.now(timezone.utc):
+            exp = exp.replace(tzinfo=UTC)
+        if exp <= datetime.now(UTC):
             return None
     except (ValueError, TypeError):
         return None
@@ -188,7 +188,7 @@ def clear_session_cookie(response: Response) -> None:
 
 
 # ==========================================================================
-# RATE-LIMITING (U2): einfacher in-memory IP-Zähler, keine neue Abhängigkeit
+# RATE-LIMITING: einfacher in-memory IP-Zähler, keine neue Abhängigkeit
 # ==========================================================================
 
 _RATE_LIMIT_MAX = 10           # Versuche pro Fenster
@@ -200,7 +200,7 @@ _rate_state: dict[tuple[str, str], list[float]] = {}
 def check_rate_limit(ip: str, bucket: str) -> bool:
     """True, wenn der Versuch erlaubt ist; False, wenn das IP-Limit erreicht ist.
 
-    Bewusst prozess-lokal und ohne externe Abhängigkeit — ausreichend für den
+    Bewusst prozess-lokal und ohne externe Abhängigkeit, ausreichend für den
     selbst gehosteten Freundeskreis. Jeder erlaubte Aufruf zählt mit.
     """
     now = time.monotonic()
@@ -215,14 +215,14 @@ def check_rate_limit(ip: str, bucket: str) -> bool:
 
 
 def check_email_rate_limit(email: str) -> bool:
-    """Per-Account-Drossel für Logins (sec-1).
+    """Per-Account-Drossel für Logins.
 
     Zusätzlich zum IP-Bucket wird der normalisierte E-Mail-Wert gedrosselt. So
     kann eine Header-/IP-Rotation (mehrere Quell-IPs) das Limit auf EINEM Konto
-    nicht vollständig umgehen — wiederholte Fehlversuche gegen dieselbe E-Mail
+    nicht vollständig umgehen, wiederholte Fehlversuche gegen dieselbe E-Mail
     laufen über IPs hinweg in denselben Bucket ``login:email:<email>``.
 
-    Bewusst dieselbe prozess-lokale Zähllogik wie ``check_rate_limit`` — der
+    Bewusst dieselbe prozess-lokale Zähllogik wie ``check_rate_limit``, der
     Bucket-Schlüssel selbst trägt die E-Mail, daher genügt ein fester IP-Platzhalter.
     """
     norm = (email or "").strip().lower()
@@ -235,7 +235,7 @@ def reset_rate_limit() -> None:
 
 
 # ==========================================================================
-# FASTAPI-DEPENDENCY (U2): liefert die user_id oder wirft 401
+# FASTAPI-DEPENDENCY: liefert die user_id oder wirft 401
 # ==========================================================================
 
 def current_user(jr_session: str | None = Cookie(default=None)) -> int:

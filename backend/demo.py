@@ -8,8 +8,11 @@ die normale Datenbank bleibt unberührt. Firmen, Orte und Anzeigen sind frei erf
 Die Passungswerte sind nicht vorgegeben, sondern kommen aus der echten Bewertung.
 """
 import asyncio
+import json
 import os
 from pathlib import Path
+
+from fastapi import FastAPI
 
 PORT = 8010
 DEMO_DB = Path(__file__).resolve().parent.parent / "data" / "demo.db"
@@ -54,9 +57,9 @@ STELLEN = [
 ]
 
 
-async def aufbauen():
+async def aufbauen() -> FastAPI:
+
     import auth
-    import json
     import main
     from database import get_db_connection
     from migrations import run_migrations
@@ -76,6 +79,7 @@ async def aufbauen():
              quelle, von, bis, f"-{alt} days"))
     conn.commit()
     conn.close()
+    assert uid is not None  # nach einem INSERT immer gesetzt
     await main.recalculate_all_job_scores(PROFIL, uid)
     return main.app
 

@@ -1,12 +1,13 @@
-import sys
 import os
+import sys
 
 # Pfad importierbar machen
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
+from dom_segmenter import DOMSegmenter
 from domain_resolver import DomainResolver
 from matching_engine import MatchingEngine
-from dom_segmenter import DOMSegmenter
+
 
 def test_jaro_winkler():
     print("\n--- TEST: Jaro-Winkler & Token Domain Verification ---")
@@ -70,7 +71,7 @@ def test_dom_segmenter():
     
     segments = DOMSegmenter.segment_html(sample_html)
     print(f"Segmente gefunden: {len(segments)}")
-    for i, (text, url) in enumerate(segments, 1):
+    for i, (text, _) in enumerate(segments, 1):
         print(f"Segment {i}: {text[:80]}...")
 
     assert len(segments) == 2, "DOM-Segmentierungs-Algorithmus hat falsche Anzahl an Blöcken extrahiert!"

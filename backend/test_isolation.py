@@ -6,7 +6,7 @@ Per-Nutzer-Socket-Routing in ``broadcast_status`` sowie die Skopierung von
 ``recalculate_all_job_scores`` und ``_apply_rejection_feedback``.
 
 Läuft gegen eine isolierte Temp-DB — die echte ``backend/jobradar.db`` wird
-nie angefasst. Der volle Netz-/Gemini-Pipeline-Lauf wird NICHT ausgeführt;
+nie angefasst. Der volle Suchlauf im Netz wird NICHT ausgeführt;
 geprüft wird auf DB- und Endpunkt-Ebene. Ausführen:  ``python test_isolation.py``
 
 Stil bewusst wie ``test_auth.py`` / ``test_migration.py``: schlichte
@@ -165,6 +165,7 @@ def run() -> None:
     # ------------------------------------------------------------------
     try:
         from fastapi.testclient import TestClient
+
         import main
         have_client = True
     except Exception as e:  # pragma: no cover
@@ -279,7 +280,7 @@ def run() -> None:
     check("Rejection-Feedback lässt B's Job unberührt", score_new_b == 80, f"score={score_new_b}")
 
     # ------------------------------------------------------------------
-    # recalculate_all_job_scores skopiert (ohne echtes Gemini): Monkeypatch
+    # recalculate_all_job_scores skopiert: Monkeypatch
     # ------------------------------------------------------------------
     from matching_engine import MatchingEngine
 
@@ -290,18 +291,18 @@ def run() -> None:
         cons = []
         red_flags = []
 
-        def dict(self):
+        def model_dump(self):
             return {"title": self.title, "fit_score": self.fit_score}
 
     async def _fake_llm(raw_text, profile, job_city=""):
         return _FakeEval()
 
-    orig = MatchingEngine.evaluate_fit_with_llm
-    MatchingEngine.evaluate_fit_with_llm = staticmethod(_fake_llm)
+    orig = MatchingEngine.evaluate_fit
+    MatchingEngine.evaluate_fit = staticmethod(_fake_llm)
     try:
         asyncio.run(main_mod.recalculate_all_job_scores({"target_roles": ["x"]}, uid_a))
     finally:
-        MatchingEngine.evaluate_fit_with_llm = orig
+        MatchingEngine.evaluate_fit = orig
 
     conn = database.get_db_connection()
     try:

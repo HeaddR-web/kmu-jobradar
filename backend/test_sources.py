@@ -264,12 +264,13 @@ def test_career_page_source_persisted():
 def test_database_has_source_column():
     print('\n--- database.py legt jobs.source-Spalte an ---')
     import importlib
+
     import database
     importlib.reload(database)
 
     # Temp-DB statt Produktions-DB verwenden (kein Datenrisiko, R15).
-    import tempfile
     import os
+    import tempfile
     from pathlib import Path
     tmpdir = tempfile.mkdtemp()
     orig_path = database.DB_PATH
@@ -497,6 +498,7 @@ class _BaDienst:
     def abfragen(self, coroutine_factory):
         """Liefert die Treffer, bei einem Fehler die Ausnahme."""
         import httpx
+
         import job_portals
 
         def bearbeiten(request):
@@ -619,6 +621,7 @@ def test_ba_seiten_und_ausfall():
 def test_role_family_demotion():
     print('\n--- Rollen-Familien-Deckel: Engineering bei Analyst-Profil (regelbasiert) ---')
     import os
+
     from matching_engine import MatchingEngine
     saved = os.environ.pop('GEMINI_API_KEY', None)  # regelbasierten Fallback erzwingen
     try:
@@ -626,7 +629,7 @@ def test_role_family_demotion():
                 'radius_km': 30, 'skills': ['Python', 'SQL', 'Docker'], 'work_model': 'remote'}
         eng = ('Softwareentwickler (m/w/d)\nRemote. Sie entwickeln mit Python, SQL und '
                'Docker skalierbare Backend-Services.')
-        ev = asyncio.run(MatchingEngine.evaluate_fit_with_llm(eng, prof))
+        ev = asyncio.run(MatchingEngine.evaluate_fit(eng, prof))
         if ev.fit_score <= 50:
             ok(f'Engineering-Stelle gedeckelt (Score {ev.fit_score} <= 50)')
         else:
@@ -639,7 +642,7 @@ def test_role_family_demotion():
         # Schutz der Familie: Requirements Engineer (Analyse-Bezug) wird NICHT gedeckelt
         req = ('Requirements Engineer (m/w/d)\nRemote. Sie analysieren Anforderungen mit '
                'SQL und Python und dokumentieren Prozesse.')
-        ev2 = asyncio.run(MatchingEngine.evaluate_fit_with_llm(req, prof))
+        ev2 = asyncio.run(MatchingEngine.evaluate_fit(req, prof))
         if not any('Tätigkeits-Familie' in c for c in ev2.cons):
             ok('Requirements Engineer NICHT gedeckelt (Analyse-Bezug schützt die Familie)')
         else:
@@ -651,8 +654,9 @@ def test_role_family_demotion():
 
 def test_career_enrich_capped():
     print('\n--- BA-Arbeitgeber-Anreicherung im Sofortlauf gedeckelt (perf/ce-debug) ---')
-    import scheduler
     from pathlib import Path
+
+    import scheduler
     cap = getattr(scheduler, 'CAREER_ENRICH_MAX', None)
     if isinstance(cap, int) and 0 < cap <= 25:
         ok(f'CAREER_ENRICH_MAX gesetzt und klein ({cap})')

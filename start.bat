@@ -1,7 +1,7 @@
 @echo off
-title JobRadar Launching System...
+title JobRadar
 echo =========================================================================
-echo  JOBRADAR - PREMIUM DEEP-RESEARCH JOB-SUCHMASCHINE
+echo  JobRadar
 echo =========================================================================
 echo.
 echo [1/3] Pruefe Python-Installation...
@@ -9,7 +9,7 @@ python --version >nul 2>&1
 if %errorlevel% neq 0 (
     echo.
     echo ERROR: Python wurde auf diesem System nicht gefunden!
-    echo Bitte installiere Python 3.10 oder neuer und stelle sicher, 
+    echo Bitte installiere Python 3.12 oder neuer und stelle sicher, 
     echo dass es zur Systemvariable PATH hinzugefuegt wurde.
     echo.
     pause

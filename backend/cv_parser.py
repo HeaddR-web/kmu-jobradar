@@ -1,15 +1,15 @@
+
 from pydantic import BaseModel, Field
-from typing import List
 
 from matching_engine import parse_locations
 
 
 class UserProfileSchema(BaseModel):
-    skills: List[str] = Field(default_factory=list, description="Liste von technischen und fachlichen Fähigkeiten.")
-    target_roles: List[str] = Field(default_factory=list, description="Gewünschte Stellenbezeichnungen oder Rollen.")
-    locations: List[str] = Field(default_factory=list, description="Wohnort oder gewünschte Arbeitsorte.")
+    skills: list[str] = Field(default_factory=list, description="Liste von technischen und fachlichen Fähigkeiten.")
+    target_roles: list[str] = Field(default_factory=list, description="Gewünschte Stellenbezeichnungen oder Rollen.")
+    locations: list[str] = Field(default_factory=list, description="Wohnort oder gewünschte Arbeitsorte.")
     radius_km: int = Field(default=50, description="Maximaler Pendelradius in Kilometern.")
-    languages: List[str] = Field(default_factory=list, description="Gesprochene Sprachen.")
+    languages: list[str] = Field(default_factory=list, description="Gesprochene Sprachen.")
     experience_summary: str = Field(default="", description="Kurze Zusammenfassung der Berufserfahrung.")
 
 

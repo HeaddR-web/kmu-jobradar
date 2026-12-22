@@ -1,8 +1,8 @@
 #!/bin/bash
 # =========================================================================
-#  JOBRADAR — Mac-Starter (Doppelklick im Finder)  ·  Pendant zu start.bat
+#  JobRadar: Starter für macOS (Doppelklick im Finder), Gegenstück zu start.bat
 # =========================================================================
-# Findet ein Python 3.10+, legt ein isoliertes venv an, installiert die
+# Findet ein Python 3.12+, legt ein isoliertes venv an, installiert die
 # Requirements, öffnet den Browser und startet den FastAPI-Server.
 set -u
 
@@ -10,31 +10,29 @@ set -u
 cd "$(dirname "$0")/backend" || { echo "backend/ nicht gefunden"; read -r _; exit 1; }
 
 echo "========================================================================="
-echo " JOBRADAR - PREMIUM DEEP-RESEARCH JOB-SUCHMASCHINE"
+echo " JobRadar"
 echo "========================================================================="
 echo
 
-echo "[1/4] Suche Python 3.10+ ..."
+echo "[1/4] Suche Python 3.12+ ..."
 
-# Prüft, ob ein Python-Binary >= 3.10 ist.
-py_ok() { "$1" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] >= (3,10) else 1)' >/dev/null 2>&1; }
+# Prüft, ob ein Python-Binary >= 3.12 ist.
+py_ok() { "$1" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] >= (3,12) else 1)' >/dev/null 2>&1; }
 
 PY=""
 # Bestehendes venv bevorzugen, wenn es bereits modern genug ist.
 if [ -x ".venv/bin/python" ] && py_ok ".venv/bin/python"; then
     PY=".venv/bin/python"
 else
-    for cand in python3.13 python3.12 python3.11 python3.10 \
-                /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 \
-                /opt/homebrew/bin/python3.11 /opt/homebrew/bin/python3.10 \
-                /usr/local/bin/python3.12 /usr/local/bin/python3.11 \
-                /usr/local/bin/python3.10 python3; do
+    for cand in python3.14 python3.13 python3.12 \
+                /opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3.13 \
+                /opt/homebrew/bin/python3.12 /usr/local/bin/python3.12 python3; do
         if command -v "$cand" >/dev/null 2>&1 && py_ok "$cand"; then PYBASE="$cand"; break; fi
     done
 
     if [ -z "${PYBASE:-}" ]; then
         echo
-        echo "FEHLER: Kein Python 3.10+ gefunden (Apples vorinstalliertes 3.9 reicht nicht)."
+        echo "FEHLER: Kein Python 3.12+ gefunden (Apples vorinstalliertes 3.9 reicht nicht)."
         echo "Installiere einmalig ein aktuelles Python, z. B. via Homebrew:"
         echo
         echo '  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'

@@ -18,10 +18,19 @@ import asyncio
 import json
 
 import ats_router
+import egress
 from ats_router import (
-    detect, detect_by_fingerprint, detect_by_suffix,
-    extract_jobs, compare_yield,
-    PERSONIO, GREENHOUSE, LEVER, RECRUITEE, ASHBY, WORKABLE,
+    ASHBY,
+    GREENHOUSE,
+    LEVER,
+    PERSONIO,
+    RECRUITEE,
+    WORKABLE,
+    compare_yield,
+    detect,
+    detect_by_fingerprint,
+    detect_by_suffix,
+    extract_jobs,
 )
 from dom_segmenter import DOMSegmenter
 
@@ -125,17 +134,17 @@ class FakeAsyncClient:
         return _FakeStreamCtx(FakeResponse(status_code=404, text="", content_type="text/html"))
 
 
-_REAL_ASYNC_CLIENT = ats_router.httpx.AsyncClient
+_REAL_ASYNC_CLIENT = egress.httpx.AsyncClient
 
 
 def install_routes(routes):
     FakeAsyncClient.routes = routes
     FakeAsyncClient.get_calls = []
-    ats_router.httpx.AsyncClient = FakeAsyncClient
+    egress.httpx.AsyncClient = FakeAsyncClient
 
 
 def restore_httpx():
-    ats_router.httpx.AsyncClient = _REAL_ASYNC_CLIENT
+    egress.httpx.AsyncClient = _REAL_ASYNC_CLIENT
 
 
 # --------------------------------------------------------------------------- #
@@ -144,7 +153,7 @@ def restore_httpx():
 # läuft (keine echten DNS-Lookups). Default: jeder Host ist eine öffentliche IP.
 # --------------------------------------------------------------------------- #
 
-_REAL_RESOLVER = ats_router._resolve_host_ips
+_REAL_RESOLVER = egress._resolve_host_ips
 
 # host -> [ip, ...]. Hosts ohne Eintrag gelten als öffentlich (93.184.216.34).
 _DNS_MAP = {}
@@ -157,11 +166,11 @@ def _fake_resolver(host):
 def install_resolver(dns_map=None):
     global _DNS_MAP
     _DNS_MAP = dns_map or {}
-    ats_router._resolve_host_ips = _fake_resolver
+    egress._resolve_host_ips = _fake_resolver
 
 
 def restore_resolver():
-    ats_router._resolve_host_ips = _REAL_RESOLVER
+    egress._resolve_host_ips = _REAL_RESOLVER
 
 
 # Resolver global mocken: alle Tests laufen ohne Live-DNS.
@@ -427,32 +436,32 @@ def test_ssrf_egress_guard():
     })
     try:
         # Literal-IPs (kein DNS nötig)
-        check(ats_router.is_safe_public_url("http://127.0.0.1/") is False,
+        check(egress.is_safe_public_url("http://127.0.0.1/") is False,
               "guard: 127.0.0.1 (loopback) blockiert")
-        check(ats_router.is_safe_public_url("http://169.254.169.254/") is False,
+        check(egress.is_safe_public_url("http://169.254.169.254/") is False,
               "guard: 169.254.169.254 (Cloud-Metadaten/link-local) blockiert")
-        check(ats_router.is_safe_public_url("http://10.0.0.5/") is False,
+        check(egress.is_safe_public_url("http://10.0.0.5/") is False,
               "guard: 10.0.0.5 (privat) blockiert")
-        check(ats_router.is_safe_public_url("http://192.168.1.1/") is False,
+        check(egress.is_safe_public_url("http://192.168.1.1/") is False,
               "guard: 192.168.1.1 (privat) blockiert")
-        check(ats_router.is_safe_public_url("http://[::1]/") is False,
+        check(egress.is_safe_public_url("http://[::1]/") is False,
               "guard: ::1 (IPv6 loopback) blockiert")
         # Host der via DNS auf eine private IP zeigt
-        check(ats_router.is_safe_public_url("http://internal.evil.test/") is False,
+        check(egress.is_safe_public_url("http://internal.evil.test/") is False,
               "guard: Host mit privater DNS-Auflösung blockiert")
         # localhost (löst typ. auf loopback auf -> via Map)
         install_resolver({"localhost": ["127.0.0.1"], "public.example.test": ["93.184.216.34"]})
-        check(ats_router.is_safe_public_url("http://localhost/") is False,
+        check(egress.is_safe_public_url("http://localhost/") is False,
               "guard: localhost blockiert")
         # Nicht-http(s)-Schema
-        check(ats_router.is_safe_public_url("file:///etc/passwd") is False,
+        check(egress.is_safe_public_url("file:///etc/passwd") is False,
               "guard: nicht-http(s)-Schema blockiert")
-        check(ats_router.is_safe_public_url("ftp://public.example.test/") is False,
+        check(egress.is_safe_public_url("ftp://public.example.test/") is False,
               "guard: ftp-Schema blockiert")
         # leere/kaputte Eingabe -> fail-closed
-        check(ats_router.is_safe_public_url("") is False, "guard: leere URL blockiert")
+        check(egress.is_safe_public_url("") is False, "guard: leere URL blockiert")
         # Normaler öffentlicher Host -> erlaubt
-        check(ats_router.is_safe_public_url("https://public.example.test/karriere") is True,
+        check(egress.is_safe_public_url("https://public.example.test/karriere") is True,
               "guard: normaler öffentlicher Host erlaubt")
     finally:
         install_resolver()  # globalen Default-Resolver wiederherstellen
@@ -664,12 +673,15 @@ def test_redirect_ssrf_guard_on_extractor():
 
 
 def test_response_size_cap():
-    # Body über MAX_BODY_BYTES wird VOR dem Parsen verworfen -> [].
-    huge = "x" * (ats_router.MAX_BODY_BYTES + 10)
-    install_routes({"/v1/companies/acme/postings": FakeResponse(200, huge)})
-    jobs = run(ats_router.extract_smartrecruiters(FakeAsyncClient(), "acme"))
-    restore_httpx()
-    check(jobs == [], "size-cap: übergroßer Body -> [] (kein Parse)")
+    # Beide Antworten sind gültiges JSON mit einer Stelle und unterscheiden sich nur
+    # in der Länge. Die Grenze steht hier fest als Zahl, nicht aus der Konstante.
+    liste = '{"content": [{"id": "1", "name": "Engineer"}]}'
+    for groesse, erwartet in ((5_000_000, 1), (5_000_001, 0)):
+        install_routes({"/v1/companies/acme/postings/1": FakeResponse(404),
+                        "/v1/companies/acme/postings": FakeResponse(200, liste.ljust(groesse))})
+        jobs = run(ats_router.extract_smartrecruiters(FakeAsyncClient(), "acme"))
+        restore_httpx()
+        check(len(jobs) == erwartet, f"size-cap: {groesse} Bytes -> {erwartet} Stelle(n) (got {len(jobs)})")
 
 
 def test_detected_provider_failure_falls_through():
@@ -711,16 +723,43 @@ def test_trusted_ats_suffix_match():
 
 
 def test_extractors_reject_non_dict_json():
-    # Bösartiger/defekter Feed: Top-Level-Array/Skalar darf NICHT crashen -> [].
-    for body in ("[1,2,3]", '"error"', "42"):
-        install_routes({"/v1/companies/acme/postings": FakeResponse(200, body)})
-        sr = run(ats_router.extract_smartrecruiters(FakeAsyncClient(), "acme"))
+    # Bösartiger/defekter Feed: Die Antwort ist gültiges JSON, aber falsch geformt.
+    # Kein Extraktor darf daran abstürzen. Lever liefert von Haus aus eine Liste,
+    # deshalb gehören Listen ohne Objekte und Objekte ohne Liste beide dazu.
+    json_extraktoren = [
+        ats_router.extract_greenhouse, ats_router.extract_lever, ats_router.extract_recruitee,
+        ats_router.extract_ashby, ats_router.extract_workable,
+        ats_router.extract_smartrecruiters, ats_router.extract_bamboohr,
+    ]
+    for extraktor in json_extraktoren:
+        for body in ("[1,2,3]", '"error"', "42", "null", '{"jobs": 5, "offers": 5, "content": 5, "result": 5}'):
+            install_routes({"https://": FakeResponse(200, body)})
+            try:
+                ergebnis = run(extraktor(FakeAsyncClient(), "acme"))
+            except Exception as e:
+                ergebnis = f"Absturz {type(e).__name__}: {e}"
+            abgerufen = len(FakeAsyncClient.get_calls)
+            restore_httpx()
+            check(ergebnis == [] and abgerufen >= 1,
+                  f"{extraktor.__name__}: {body} -> [] (got {ergebnis}, {abgerufen} Abrufe)")
+
+
+def test_personio_entity_expansion_rejected():
+    # Feeds sind fremde Eingaben. Ein XML mit eigener Entity-Definition wird komplett
+    # verworfen, derselbe Feed ohne Definition liefert die Stelle.
+    def feed(kopf, titel):
+        return (f'<?xml version="1.0"?>{kopf}<workzag-jobs><position><id>7</id>'
+                f"<name>{titel}</name></position></workzag-jobs>")
+
+    faelle = [
+        ("ohne Entity", feed("", "Pflegekraft"), 1),
+        ("mit Entity", feed('<!DOCTYPE x [<!ENTITY a "Pflegekraft">]>', "&a;"), 0),
+    ]
+    for name, xml, erwartet in faelle:
+        install_routes({"https://": FakeResponse(200, xml, "application/xml")})
+        jobs = run(ats_router.extract_personio(FakeAsyncClient(), "acme"))
         restore_httpx()
-        check(sr == [], f"smartrecruiters: Top-Level {body!r} -> [] (kein Crash) (got {sr})")
-        install_routes({"acme.bamboohr.com/careers/list": FakeResponse(200, body)})
-        bh = run(ats_router.extract_bamboohr(FakeAsyncClient(), "acme"))
-        restore_httpx()
-        check(bh == [], f"bamboohr: Top-Level {body!r} -> [] (kein Crash) (got {bh})")
+        check(len(jobs) == erwartet, f"personio {name}: {erwartet} Stelle(n) (got {jobs})")
 
 
 def test_teamtailor_hostile_link_not_delivered():
@@ -781,21 +820,43 @@ def test_guarded_get_follows_safe_redirect():
 
 def test_ip_is_public_ipv6_mapped_hardening():
     # IPv4-mapped und IPv6-interne Formen dürfen NICHT als öffentlich gelten.
-    check(not ats_router._ip_is_public("::ffff:127.0.0.1"), "ipv4-mapped loopback abgelehnt")
-    check(not ats_router._ip_is_public("::ffff:10.0.0.5"), "ipv4-mapped privat abgelehnt")
-    check(not ats_router._ip_is_public("::ffff:169.254.169.254"), "ipv4-mapped metadata abgelehnt")
-    check(not ats_router._ip_is_public("::1"), "ipv6 loopback abgelehnt")
-    check(not ats_router._ip_is_public("fe80::1"), "ipv6 link-local abgelehnt")
-    check(not ats_router._ip_is_public("fc00::1"), "ipv6 ULA abgelehnt")
+    check(not egress._ip_is_public("::ffff:127.0.0.1"), "ipv4-mapped loopback abgelehnt")
+    check(not egress._ip_is_public("::ffff:10.0.0.5"), "ipv4-mapped privat abgelehnt")
+    check(not egress._ip_is_public("::ffff:169.254.169.254"), "ipv4-mapped metadata abgelehnt")
+    check(not egress._ip_is_public("::1"), "ipv6 loopback abgelehnt")
+    check(not egress._ip_is_public("fe80::1"), "ipv6 link-local abgelehnt")
+    check(not egress._ip_is_public("fc00::1"), "ipv6 ULA abgelehnt")
     # 6to4 (2002::/16) mit eingebettetem internem IPv4 -> über Extraktion abgelehnt.
-    check(not ats_router._ip_is_public("2002:a9fe:a9fe::"), "6to4 eingebettetes metadata (169.254.169.254) abgelehnt")
-    check(not ats_router._ip_is_public("2002:0a00:0001::"), "6to4 eingebettetes privates v4 (10.0.0.1) abgelehnt")
-    check(not ats_router._ip_is_public("2002:7f00:0001::"), "6to4 eingebettetes loopback (127.0.0.1) abgelehnt")
+    check(not egress._ip_is_public("2002:a9fe:a9fe::"), "6to4 eingebettetes metadata (169.254.169.254) abgelehnt")
+    check(not egress._ip_is_public("2002:0a00:0001::"), "6to4 eingebettetes privates v4 (10.0.0.1) abgelehnt")
+    check(not egress._ip_is_public("2002:7f00:0001::"), "6to4 eingebettetes loopback (127.0.0.1) abgelehnt")
     # NAT64 (64:ff9b::/96) mit eingebettetem internem IPv4 -> abgelehnt.
-    check(not ats_router._ip_is_public("64:ff9b::a9fe:a9fe"), "NAT64 eingebettetes metadata abgelehnt")
-    check(not ats_router._ip_is_public("64:ff9b::a00:5"), "NAT64 eingebettetes privates v4 (10.0.0.5) abgelehnt")
-    check(ats_router._ip_is_public("93.184.216.34"), "öffentliche v4 erlaubt")
-    check(ats_router._ip_is_public("2606:2800:220:1:248:1893:25c8:1946"), "öffentliche v6 erlaubt")
+    check(not egress._ip_is_public("64:ff9b::a9fe:a9fe"), "NAT64 eingebettetes metadata abgelehnt")
+    check(not egress._ip_is_public("64:ff9b::a00:5"), "NAT64 eingebettetes privates v4 (10.0.0.5) abgelehnt")
+    # Gegenprobe: dieselben Bereiche mit öffentlichem Ziel bleiben erreichbar. Sonst
+    # könnte ein pauschales Nein für IPv6-Übergangsadressen die Prüfungen oben erfüllen.
+    check(egress._ip_is_public("::ffff:93.184.216.34"), "ipv4-mapped öffentlich erlaubt")
+    check(egress._ip_is_public("64:ff9b::5db8:d822"), "NAT64 mit öffentlichem v4 (93.184.216.34) erlaubt")
+    check(egress._ip_is_public("93.184.216.34"), "öffentliche v4 erlaubt")
+    check(egress._ip_is_public("2606:2800:220:1:248:1893:25c8:1946"), "öffentliche v6 erlaubt")
+
+
+def test_redirect_hook():
+    # Der Hook wird einzeln geprüft: im fertigen Client fängt der IP-Schutz der
+    # Verbindung dieselben Fälle ab und würde einen kaputten Hook verdecken.
+    def blockiert(ziel):
+        antwort = egress.httpx.Response(
+            302, headers={"location": ziel}, request=egress.httpx.Request("GET", "https://firma.example/karriere"))
+        try:
+            run(egress._guard_redirect_hook(antwort))
+        except egress.httpx.RequestError:
+            return True
+        return False
+
+    check(blockiert("http://169.254.169.254/latest/meta-data"), "redirect-hook: Metadaten-Adresse blockiert")
+    check(blockiert("http://127.0.0.1:8000/"), "redirect-hook: eigener Rechner blockiert")
+    check(not blockiert("/jobs"), "redirect-hook: relative Weiterleitung auf derselben Seite erlaubt")
+    check(not blockiert("https://andere.example/jobs"), "redirect-hook: öffentliche Seite erlaubt")
 
 
 class _RecordingBackend:
@@ -823,7 +884,7 @@ def test_guarded_backend_resolves_once_and_pins():
     })
     try:
         rec = _RecordingBackend()
-        be = ats_router._GuardedBackend(rec)
+        be = egress._GuardedBackend(rec)
 
         # Pinning: Connect-Ziel ist die GEPRÜFTE IP, nicht der Hostname (kein 2. Resolve).
         run(be.connect_tcp("good.test", 443))
@@ -868,13 +929,13 @@ def test_guarded_backend_resolves_once_and_pins():
 def test_make_guarded_client_uses_guarded_transport():
     # Reale httpx-Konstruktion (NICHT gemockt): die Factory installiert den
     # gehärteten Transport + Backend.
-    client = ats_router.make_guarded_client()
+    client = egress.make_guarded_client()
     try:
         transport = client._transport
-        check(isinstance(transport, ats_router.GuardedTransport),
+        check(isinstance(transport, egress.GuardedTransport),
               f"factory: GuardedTransport gesetzt (got {type(transport).__name__})")
         backend = transport._pool._network_backend
-        check(isinstance(backend, ats_router._GuardedBackend),
+        check(isinstance(backend, egress._GuardedBackend),
               f"factory: _GuardedBackend installiert (got {type(backend).__name__})")
     finally:
         run(client.aclose())
@@ -884,7 +945,7 @@ def test_oversized_detail_body_keeps_summary():
     # Übergroßer DETAIL-Body wird im Stream abgebrochen (-> None); der Job bleibt mit
     # seiner Listen-Kurzfassung erhalten (kein Drop, kein Crash, kein Voll-Puffer).
     lst = json.dumps({"content": [{"id": "1", "name": "Engineer", "location": {"city": "Berlin"}}]})
-    huge = "x" * (ats_router.MAX_BODY_BYTES + 10)
+    huge = json.dumps({"jobAd": {"sections": {"jobDescription": {"text": "x" * 5_000_000}}}})
     install_routes({
         "/v1/companies/acme/postings/1": FakeResponse(200, huge),
         "/v1/companies/acme/postings": FakeResponse(200, lst),
@@ -926,12 +987,14 @@ if __name__ == "__main__":
     test_trusted_ats_suffix_match()
     # Review-Fixes (Härtung)
     test_extractors_reject_non_dict_json()
+    test_personio_entity_expansion_rejected()
     test_teamtailor_hostile_link_not_delivered()
     test_smartrecruiters_path_identifier_validated()
     test_guarded_get_follows_safe_redirect()
     test_oversized_detail_body_keeps_summary()
     # Egress-Härtung (IP-Pinning-Transport)
     test_ip_is_public_ipv6_mapped_hardening()
+    test_redirect_hook()
     test_guarded_backend_resolves_once_and_pins()
     test_make_guarded_client_uses_guarded_transport()
 

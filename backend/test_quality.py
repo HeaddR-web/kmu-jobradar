@@ -348,9 +348,9 @@ async def test_kein_gemini_weg():
     Google-API-Host aufgelöst, das Ergebnis ist exakt das regelbasierte.
     """
     print('\n--- Kein Gemini-Weg ---')
-    import inspect
     import re
     import socket
+
     from matching_engine import MatchingEngine
 
     # (1) Quelltext-Sperre über alle Backend-Module (Kommentarzeilen ausgenommen)
@@ -362,7 +362,7 @@ async def test_kein_gemini_weg():
         if mod.name.startswith('test_'):
             continue
         src = mod.read_text(encoding='utf-8')
-        code = '\n'.join(l for l in src.splitlines() if not l.lstrip().startswith('#'))
+        code = '\n'.join(zeile for zeile in src.splitlines() if not zeile.lstrip().startswith('#'))
         hits = [v for v in verboten if v in code]
         if key_read.search(code):
             hits.append('liest GEMINI_API_KEY')
@@ -407,13 +407,13 @@ async def test_kein_gemini_weg():
                   'name': 'Testperson', 'email': 'test@example.invalid',
                   'priorities_text': 'Homeoffice wichtig'}
         job = 'Data Analyst (m/w/d)\nPython und SQL, Homeoffice möglich, Düsseldorf.'
-        ev = await MatchingEngine.evaluate_fit_with_llm(job, profil, job_city='Düsseldorf')
+        ev = await MatchingEngine.evaluate_fit(job, profil, job_city='Düsseldorf')
         rb = MatchingEngine._rule_based_matching(job, profil)
 
         # job_city wird genutzt: Text ohne Ort, Portal sagt Berlin → Standort-Abzug
         job_ohne_ort = 'Data Analyst (m/w/d)\nPython und SQL.'
-        ev_berlin = await MatchingEngine.evaluate_fit_with_llm(job_ohne_ort, profil, job_city='Berlin')
-        ev_ohne = await MatchingEngine.evaluate_fit_with_llm(job_ohne_ort, profil)
+        ev_berlin = await MatchingEngine.evaluate_fit(job_ohne_ort, profil, job_city='Berlin')
+        ev_ohne = await MatchingEngine.evaluate_fit(job_ohne_ort, profil)
     finally:
         socket.getaddrinfo = orig_gai
         if genai_mod is not None:
@@ -425,7 +425,7 @@ async def test_kein_gemini_weg():
         ok('Mit gesetztem Key: 0 Gemini-Clients, 0 Google-API-Verbindungen')
     else:
         fail(f'Gemini-Versuch trotz Abschaltung: {versuche}')
-    if ev.dict() == rb.dict():
+    if ev.model_dump() == rb.model_dump():
         ok('Bewertung ist exakt das regelbasierte Ergebnis')
     else:
         fail('Bewertung weicht vom regelbasierten Ergebnis ab')
@@ -434,12 +434,24 @@ async def test_kein_gemini_weg():
     else:
         fail(f'job_city wirkt nicht (Berlin {ev_berlin.fit_score}, ohne Ort {ev_ohne.fit_score})')
 
-    # Regelbasierte Bewertung muss eine eigene Standort-Logik haben
-    fallback_source = inspect.getsource(MatchingEngine._rule_based_matching)
-    if 'Standort' in fallback_source:
-        ok('Regelbasierte Bewertung hat eigene Standort-Logik')
+    # Dieselbe Anzeige, nur ein anderer Ort im Text: weit weg muss höchstens 25 geben
+    vor_ort = 'Data Analyst (m/w/d)\nPython und SQL, Arbeitsort Düsseldorf.'
+    nah = MatchingEngine._rule_based_matching(vor_ort, profil).fit_score
+    fern = MatchingEngine._rule_based_matching(vor_ort.replace('Düsseldorf', 'Berlin'), profil).fit_score
+    if fern <= 25 < nah:
+        ok(f'Regelwerk wertet einen fremden Ort ab (Düsseldorf {nah}, Berlin {fern})')
     else:
-        fail('Regelbasierte Bewertung ignoriert den Standort')
+        fail(f'Regelwerk ignoriert den Ort (Düsseldorf {nah}, Berlin {fern})')
+
+    # Kürzel zählen nur als ganzes Wort: "pr" steckt auch in "Projektleiter"
+    from matching_engine import _DIRECTION_ROLES, _first_direction
+    for rolle, erwartet in (('projektleiter', None), ('research assistent', None),
+                            ('pr manager', 'marketing'), ('manager pr', 'marketing')):
+        richtung = _first_direction([rolle], _DIRECTION_ROLES)
+        if richtung == erwartet:
+            ok(f'Zielrolle "{rolle}" ergibt Richtung {richtung}')
+        else:
+            fail(f'Zielrolle "{rolle}" ergibt Richtung {richtung}, erwartet {erwartet}')
 
 
 # ============================================================
@@ -705,7 +717,7 @@ def test_job_field_completeness():
 # ============================================================
 def test_multiple_locations_matching():
     print('\n--- Multiple Locations: Parsing & Matching ---')
-    from matching_engine import parse_locations, MatchingEngine
+    from matching_engine import MatchingEngine, parse_locations
 
     # Test Parsing
     if parse_locations("München und Nürnberg") == ["München", "Nürnberg"]:

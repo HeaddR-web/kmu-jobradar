@@ -31,13 +31,14 @@ os.environ["CREATOR_PASSWORD"] = "creator-pw-123"
 import main
 import scheduler
 from career_crawler import CareerCrawler
-from discovery_engine import DiscoveryEngine
+from discovery_engine import DiscoveryEngine, GeocodingUnavailable, UnknownPlaceError
 from migrations import run_migrations
 from scheduler import task_manager
 
 PASS = 0
 FAIL = 0
 
+ECHTE_ORTSABFRAGE = DiscoveryEngine.geocode_address  # Netz.anschliessen() ersetzt sie
 ORTE = {
     "düsseldorf": (51.2277, 6.7735),
     "köln": (50.9375, 6.9603),
@@ -91,7 +92,7 @@ class Netz:
             raise self.ortsdienst_fehler
         treffer = ORTE.get(city.lower().strip())
         if not treffer:
-            raise ValueError(f"Ort '{city}' konnte geografisch nicht ermittelt werden.")
+            raise UnknownPlaceError(f"Ort '{city}' konnte geografisch nicht ermittelt werden.")
         return treffer
 
     async def search_osm(self, lat, lon, radius_km, direction):
@@ -435,9 +436,35 @@ async def test_unbrauchbarer_ort():
     await _unbrauchbarer_ort("unbekannt", "Xyzhausen", "Xyzhausen")
     await _unbrauchbarer_ort("bindestrich", "-", "Bitte gib einen Ort")
     await _unbrauchbarer_ort("dienst-aus", "Köln", "nicht erreichbar",
-                             ortsdienst_fehler=httpx.ConnectError("kein Netz"))
-    await _unbrauchbarer_ort("dienst-kaputt", "Köln", "nicht erreichbar",
-                             ortsdienst_fehler=json.JSONDecodeError("kein JSON", "<html>", 0))
+                             ortsdienst_fehler=GeocodingUnavailable("kein Netz"))
+
+
+async def test_ortsdienst_antworten():
+    """Die echte Ortsabfrage gegen nachgestellte Antworten des Dienstes."""
+    print("\n--- Antworten des Ortsdienstes ---")
+    def ohne_netz(request):
+        raise httpx.ConnectError("kein Netz", request=request)
+
+    faelle = [
+        ("kein Netz", ohne_netz, GeocodingUnavailable),
+        ("Fehler 503", lambda _: httpx.Response(503), GeocodingUnavailable),
+        ("HTML statt JSON", lambda _: httpx.Response(200, text="<html>"), GeocodingUnavailable),
+        ("Treffer ohne Koordinate", lambda _: httpx.Response(200, json=[{"name": "x"}]), GeocodingUnavailable),
+        ("Koordinate ist keine Zahl", lambda _: httpx.Response(200, json=[{"lat": "x", "lon": "y"}]), GeocodingUnavailable),
+        ("Fehlerobjekt statt Liste", lambda _: httpx.Response(200, json={"error": "zu viele"}), GeocodingUnavailable),
+        ("kein Treffer", lambda _: httpx.Response(200, json=[]), UnknownPlaceError),
+        ("Treffer", lambda _: httpx.Response(200, json=[{"lat": "48.7", "lon": "11.4"}]), (48.7, 11.4)),
+    ]
+    echter_client = httpx.AsyncClient
+    for name, antwort, erwartet in faelle:
+        httpx.AsyncClient = lambda antwort=antwort, **_: echter_client(transport=httpx.MockTransport(antwort))
+        try:
+            ergebnis = await ECHTE_ORTSABFRAGE("Xyzhausen")
+        except Exception as e:
+            ergebnis = type(e)
+        finally:
+            httpx.AsyncClient = echter_client
+        check(f"Ortsdienst: {name}", ergebnis == erwartet, str(ergebnis))
 
 
 async def test_teilweise_bekannt():
@@ -490,8 +517,9 @@ async def test_abbruch():
     user_id = _nutzer("abbruch@test.local")
     _altbestand(user_id)
     meldungen = await _suchlauf(user_id)
-    check("Abbruch wird gemeldet", meldungen[-1].get("step") == "failed"
-          and "Testabbruch" in meldungen[-1].get("message", ""))
+    meldung = meldungen[-1].get("message", "")
+    check("Abbruch wird gemeldet", meldungen[-1].get("step") == "failed" and "gescheitert" in meldung, meldung)
+    check("Der Fehlertext selbst bleibt im Server-Protokoll", "Testabbruch" not in meldung, meldung)
     check("Bestand bleibt, solange nichts Neues da ist", _stellen(user_id) == {"Alte Stelle"})
     check("Lauf ist aufgeräumt", "lauf" not in task_manager.task_owner)
 
@@ -639,12 +667,48 @@ async def test_endpunkt():
         main.app.dependency_overrides.clear()
 
 
+async def test_suche():
+    """Suchtext mit Sonderzeichen: FTS5 hat eine eigene Abfragesprache, an der er nicht scheitern darf."""
+    print("\n[Suche im Dashboard]")
+    user_id = _nutzer("suche@test.example")
+    fremd = _nutzer("suche-fremd@test.example")
+    for nutzer, titel in ((user_id, "C++ Entwicklung"), (user_id, "Koch (m/w/d)"),
+                          (user_id, "Leitung Buchhaltung"), (user_id, "Chefkoch"), (fremd, "Koch im Hotel")):
+        _sql("INSERT INTO companies (user_id, name, domain, street, city, postcode) VALUES (?, ?, ?, '', '', '')",
+             (nutzer, titel, f"https://{nutzer}.example/{len(titel)}"))
+        cid = _sql("SELECT MAX(id) FROM companies")[0][0]
+        _sql("INSERT INTO jobs (user_id, company_id, title, raw_text, parsed_json, fit_score, url, status) "
+             "VALUES (?, ?, ?, 'Text', '{}', 50, ?, 'new')",
+             (nutzer, cid, titel, f"https://{nutzer}.example/{len(titel)}/stelle"))
+
+    alle = ["C++ Entwicklung", "Chefkoch", "Koch (m/w/d)", "Leitung Buchhaltung"]
+    faelle = [
+        ("C++", ["C++ Entwicklung"]),
+        ("C", ["C++ Entwicklung", "Chefkoch"]),
+        ("Koch (m/w/d)", ["Koch (m/w/d)"]),
+        ("Buchh", ["Leitung Buchhaltung"]),
+        ("Leitung Buchh", ["Leitung Buchhaltung"]),
+        ("Leit Buchhaltung", []),
+        ('"Koch', ["Koch (m/w/d)"]),
+        ("Koch OR Leitung", []),
+        ("(/)", []),
+        ("   ", alle),
+        (None, alle),
+    ]
+    for suchtext, erwartet in faelle:
+        try:
+            gefunden = sorted(j["title"] for j in main.get_jobs(q=suchtext, user_id=user_id))
+        except Exception as e:
+            gefunden = f"{type(e).__name__}: {e}"
+        check(f"Suche nach {suchtext!r}", gefunden == erwartet, str(gefunden))
+
+
 async def main_test():
     run_migrations()
     for test in (test_normalfall, test_behalten, test_ohne_treffer, test_portal_aus_mit_treffern, test_speichern_scheitert, test_arbeitgeber,
-                 test_titel, test_unbrauchbarer_ort, test_teilweise_bekannt,
+                 test_titel, test_unbrauchbarer_ort, test_ortsdienst_antworten, test_teilweise_bekannt,
                  test_firmen_reserve, test_abbruch, test_direktlink, test_stoerungen,
-                 test_auswahl, test_endpunkt):
+                 test_auswahl, test_endpunkt, test_suche):
         await test()
     print(f"\n{PASS} bestanden, {FAIL} fehlgeschlagen")
 

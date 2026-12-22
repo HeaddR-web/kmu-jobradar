@@ -1,9 +1,9 @@
-"""Beruf → BA-Berufsfeld-Mapping (U1/KTD5, berufsfeld-first).
+"""Beruf → BA-Berufsfeld-Mapping (berufsfeld-first).
 
 Hintergrund: Die standort-first-Abfrage ohne Stichwort liefert das volle lokale
-Inventar nach Aktualität sortiert (~4800 Jobs/30 km um Ingolstadt) — ein Deckel
+Inventar nach Aktualität sortiert (~4800 Jobs/30 km um Ingolstadt), ein Deckel
 schneidet relevante Nischenrollen weg, bevor das Fit-Ranking sie sieht
-(empirisch im Plan-U3-Gate bestätigt). Lösung: serverseitig per BA-`berufsfeld`
+(an der echten Schnittstelle nachgemessen). Lösung: serverseitig per BA-`berufsfeld`
 auf thematisch passende Felder eingrenzen (z. B. „Business Analyst" → Informatik
 + IT-Systemanalyse + Unternehmensorganisation + Controlling), das schrumpft das
 Inventar auf Dutzende relevante Treffer, die komplett geholt und gerankt werden.
@@ -13,13 +13,12 @@ Die `berufsfeld`-Werte stammen aus der echten BA-Facetten-Taxonomie (KldB-basier
 gemappt; greift kein Mapping (unbekannter Beruf), liefert ``map_profession_to_berufsfelder``
 eine leere Liste und der Aufrufer fällt auf die Keyword-Synonym-Suche zurück.
 """
-from typing import List
 
 # Kuratiertes Mapping: Beruf-Stichwort (lowercase, Teilwort) -> BA-Berufsfeld-Werte.
 # Reihenfolge der Gruppen ist egal; bei mehreren Treffern werden die Felder vereinigt.
 _PROFESSION_BERUFSFELD = [
     # --- IT / Software / Analyse ---
-    # Bewusst KEIN bloßes „analyst" (matcht sonst „Laboranalyst" etc.) — nur spezifische
+    # Bewusst KEIN bloßes „analyst" (matcht sonst „Laboranalyst" etc.), nur spezifische
     # Formen. Substring-Matching bleibt (deutsche Komposita: „systemanalyt"→Systemanalytiker).
     (("business analyst", "data analyst", "datenanalyst", "business intelligence",
       "requirements", "anforderung", "wirtschaftsinformatik", "systemanalyt", "prozessanalyst"),
@@ -97,16 +96,16 @@ _PROFESSION_BERUFSFELD = [
 ]
 
 
-def map_profession_to_berufsfelder(profession: str) -> List[str]:
+def map_profession_to_berufsfelder(profession: str) -> list[str]:
     """Mappt einen Freitext-Beruf auf passende BA-Berufsfelder (vereinigt, dedupliziert).
 
-    Greift kein Stichwort, wird ``[]`` zurückgegeben — der Aufrufer fällt dann auf die
+    Greift kein Stichwort, wird ``[]`` zurückgegeben, der Aufrufer fällt dann auf die
     Keyword-Synonym-Suche zurück (kein blinder Voll-Inventar-Sweep).
     """
     if not profession or not profession.strip():
         return []
     term = profession.lower()
-    fields: List[str] = []
+    fields: list[str] = []
     for keywords, berufsfelder in _PROFESSION_BERUFSFELD:
         if any(kw in term for kw in keywords):
             for bf in berufsfelder:

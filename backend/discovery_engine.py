@@ -1,9 +1,16 @@
 import logging
-from typing import Dict, List, Tuple
 
 import httpx
 
 logger = logging.getLogger(__name__)
+
+
+class UnknownPlaceError(ValueError):
+    """Der Ortsdienst kennt den Ort nicht."""
+
+
+class GeocodingUnavailable(Exception):
+    """Der Ortsdienst antwortet nicht oder in einem unbekannten Format."""
 
 
 class DiscoveryEngine:
@@ -11,7 +18,7 @@ class DiscoveryEngine:
     NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
     USER_AGENT = "JobRadarEnterpriseCrawler/1.0 (contact: info@jobradar.local)"
     
-    OVERPASS_SERVERS: List[str] = [
+    OVERPASS_SERVERS: list[str] = [
         "https://overpass-api.de/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter",
         "https://overpass.openstreetmap.fr/api/interpreter",
@@ -20,7 +27,7 @@ class DiscoveryEngine:
     ]
 
     # Lokale Geodatentabelle für alle deutschen, österreichischen und Schweizer Großstädte (100% ausfallsicher)
-    LOCAL_GEODATA: Dict[str, Tuple[float, float]] = {
+    LOCAL_GEODATA: dict[str, tuple[float, float]] = {
         "berlin": (52.5200, 13.4050),
         "hamburg": (53.5511, 9.9937),
         "muenchen": (48.1351, 11.5820),
@@ -97,7 +104,7 @@ class DiscoveryEngine:
     }
 
     @classmethod
-    async def geocode_address(cls, city: str) -> Tuple[float, float]:
+    async def geocode_address(cls, city: str) -> tuple[float, float]:
         """
         Konvertiert einen Stadtnamen oder eine Postleitzahl in Breiten- und Längengrad.
         Nutzt ein lokales Geocoding-Wörterbuch für höchste Stabilität und Geschwindigkeit,
@@ -114,31 +121,30 @@ class DiscoveryEngine:
                 
         # 2. Remote Fallback über Nominatim
         headers = {"User-Agent": cls.USER_AGENT}
-        params = {
+        params: dict[str, str | int] = {
             "q": city,
             "format": "json",
             "limit": 1,
             "addressdetails": 1
         }
         
-        async with httpx.AsyncClient(timeout=15) as client:
-            try:
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
                 response = await client.get(cls.NOMINATIM_URL, params=params, headers=headers)
                 response.raise_for_status()
-                data = response.json()
-                if not data:
-                    raise ValueError(f"Ort '{city}' konnte geografisch nicht ermittelt werden.")
-                
-                lat = float(data[0]["lat"])
-                lon = float(data[0]["lon"])
-                logger.info("Nominatim Geocoding-Treffer für '%s': (%s, %s)", city, lat, lon)
-                return lat, lon
-            except Exception as e:
-                logger.error("Fehler bei der Geokodierung für '%s': %s", city, e)
-                raise
+                hits = response.json()
+            if not hits:
+                raise UnknownPlaceError(f"Ort '{city}' konnte geografisch nicht ermittelt werden.")
+            lat, lon = float(hits[0]["lat"]), float(hits[0]["lon"])
+        except UnknownPlaceError:
+            raise
+        except (httpx.HTTPError, ValueError, LookupError, TypeError) as e:
+            raise GeocodingUnavailable(f"Ortsdienst ohne brauchbare Antwort für '{city}': {e}") from e
+        logger.info("Nominatim Geocoding-Treffer für '%s': (%s, %s)", city, lat, lon)
+        return lat, lon
 
     @classmethod
-    async def search_osm_companies(cls, lat: float, lon: float, radius_km: int, direction: str) -> List[Dict]:
+    async def search_osm_companies(cls, lat: float, lon: float, radius_km: int, direction: str) -> list[dict]:
         """
         Führt eine geografische Abfrage via Overpass QL im Kreisradius durch, um KMU-Firmen zu finden.
         """
@@ -174,7 +180,7 @@ class DiscoveryEngine:
             office_filter = '["office"~"it|company|yes|consulting|financial|telecommunication"]'
 
         # Overpass QL Query: NUR echte Arbeitgeber (office-Tags + relevante Gewerbe-Amenities).
-        # WICHTIG: Keine ungefilterten ["website"]["name"]-Zeilen — die ziehen sonst JEDES
+        # WICHTIG: Keine ungefilterten ["website"]["name"]-Zeilen, die ziehen sonst JEDES
         # OSM-Element mit Name+Website rein (Restaurants, Hotels, Apotheken, Fähren, ganze
         # Städte) und hebeln den office_filter aus. Das blähte die Treffer um Faktor ~8 auf
         # und führte dazu, dass die Pipeline hunderte branchenfremde Betriebe crawlte.
@@ -206,75 +212,34 @@ class DiscoveryEngine:
                     data = response.json()
                     logger.info("Erfolgreiche OSM-Abfrage über Server: %s", server_url)
                     break
-                except Exception as e:
+                except (httpx.HTTPError, ValueError) as e:
                     logger.warning("Fehler bei Overpass-Server %s (%s). Probiere nächsten Server...", server_url, e)
                     continue
                     
-        if not data:
+        if not isinstance(data, dict) or not data:
             logger.error("Kritisch: Alle Overpass-Server sind fehlgeschlagen oder ausgelastet.")
             return []
-            
-        try:
-            companies: List[Dict] = []
-            elements = data.get("elements", [])
-            
-            for el in elements:
-                tags = el.get("tags", {})
-                name = tags.get("name", tags.get("operator", tags.get("brand", "")))
-                
-                # Firmen ohne Namen ignorieren
-                if not name:
-                    continue
-                    
-                street = tags.get("addr:street", "")
-                housenumber = tags.get("addr:housenumber", "")
-                street_full = f"{street} {housenumber}".strip() if street else ""
-                
-                # Geografische Koordinaten auslesen (OSM gibt bei Ways 'center' aus)
-                c_lat = el.get("lat", el.get("center", {}).get("lat", 0.0))
-                c_lon = el.get("lon", el.get("center", {}).get("lon", 0.0))
-                
-                company_data = {
-                    "name": name,
-                    "street": street_full,
-                    "city": tags.get("addr:city", ""),
-                    "postcode": tags.get("addr:postcode", ""),
-                    "website": tags.get("website", tags.get("contact:website", "")),
-                    "latitude": c_lat,
-                    "longitude": c_lon
-                }
-                companies.append(company_data)
-            
-            # Namen deduplizieren
-            unique_companies: List[Dict] = []
-            seen_names: set = set()
-            for c in companies:
-                norm_name = c["name"].lower().strip()
-                if norm_name not in seen_names:
-                    seen_names.add(norm_name)
-                    unique_companies.append(c)
-                    
-            return unique_companies
-        except Exception as e:
-            logger.error("Fehler beim Verarbeiten der OSM-Ergebnisse: %s", e)
-            return []
+        return cls._companies_from_osm(data)
 
-# Kurzer Testlauf
-if __name__ == "__main__":
-    import asyncio
-
-    async def test() -> None:
-        logging.basicConfig(level=logging.DEBUG)
-        logger.info("Geokodiere Düsseldorf...")
-        try:
-            lat, lon = await DiscoveryEngine.geocode_address("Düsseldorf")
-            logger.info("Koordinaten: %s, %s", lat, lon)
-            logger.info("Suche IT-Firmen im Umkreis von 5km...")
-            companies = await DiscoveryEngine.search_osm_companies(lat, lon, 5, "IT")
-            logger.info("Gefundene Firmen: %d", len(companies))
-            for c in companies[:5]:
-                logger.info("- %s (%s), Website: %s", c['name'], c['city'], c['website'])
-        except Exception as e:
-            logger.error("Test gescheitert: %s", e)
-            
-    asyncio.run(test())
+    @staticmethod
+    def _companies_from_osm(data: dict) -> list[dict]:
+        """Macht aus der Overpass-Antwort Firmen, je Name nur eine."""
+        companies: dict[str, dict] = {}
+        for element in data.get("elements") or []:
+            tags = element.get("tags") or {}
+            name = tags.get("name") or tags.get("operator") or tags.get("brand")
+            if not name:
+                continue
+            # Flächen (way) tragen ihre Koordinate unter "center".
+            position = element if "lat" in element else element.get("center") or {}
+            street = tags.get("addr:street", "")
+            companies.setdefault(name.lower().strip(), {
+                "name": name,
+                "street": f"{street} {tags.get('addr:housenumber', '')}".strip() if street else "",
+                "city": tags.get("addr:city", ""),
+                "postcode": tags.get("addr:postcode", ""),
+                "website": tags.get("website", tags.get("contact:website", "")),
+                "latitude": position.get("lat", 0.0),
+                "longitude": position.get("lon", 0.0),
+            })
+        return list(companies.values())

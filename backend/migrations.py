@@ -1,13 +1,13 @@
-"""Idempotente Offline-Migration auf das Mehrnutzer-Schema (U1).
+"""Idempotente Offline-Migration auf das Mehrnutzer-Schema.
 
 Warum ein eigener Schritt: ``jobs.url UNIQUE`` und ``companies.name UNIQUE``
 sind global und lassen sich nicht per ``ALTER TABLE`` ändern. Multi-User
 verlangt zusammengesetzte Eindeutigkeit ``(user_id, url)`` bzw.
-``(user_id, name)`` — das erfordert einen einmaligen Tabellen-Rebuild.
+``(user_id, name)``, das erfordert einen einmaligen Tabellen-Rebuild.
 
-Sicherheits-Eckpfeiler (siehe Plan U1):
+Sicherheits-Eckpfeiler:
 * Läuft **offline** (Server gestoppt, keine konkurrierenden WAL-Verbindungen).
-* **Idempotent** über ``PRAGMA user_version`` — ein zweiter Lauf ist no-op.
+* **Idempotent** über ``PRAGMA user_version``, ein zweiter Lauf ist no-op.
 * Legt bei vorhandenen Altdaten zuerst den **Ersteller-Account** an und ordnet
   ihm nur Zeilen mit ``user_id IS NULL`` zu (überschreibt nie Zuordnungen).
 * **Original-IDs bleiben erhalten** (PK + FTS-rowid stabil).
@@ -17,14 +17,15 @@ Sicherheits-Eckpfeiler (siehe Plan U1):
 Aggregator-Altdaten (Adzuna/Arbeitnow/BA unter der synthetischen Firma
 „Job-Portale") werden gelöscht: die Quelle wurde früher nie persistiert, BA/Portal
 sind in Altdaten nicht unterscheidbar, und Portal-Treffer werden beim nächsten
-Lauf ohnehin neu geholt. So bleibt keine Aggregator-Spur (R4/AE1). Gecrawlte
+Lauf ohnehin neu geholt. So bleibt keine Aggregator-Spur. Gecrawlte
 Karriereseiten-Jobs bleiben erhalten und werden ``source='career_page'`` getaggt.
 """
 import logging
 import os
+import sqlite3
 
-from database import get_db_connection, init_db
 import auth
+from database import get_db_connection, init_db
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ def _creator_credentials() -> tuple[str, str]:
     return email, password
 
 
-def _has_legacy_data(conn) -> bool:
+def _has_legacy_data(conn: sqlite3.Connection) -> bool:
     for table in ("user_profile", "jobs", "companies"):
         count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
         if count > 0:
@@ -54,10 +55,10 @@ def _has_legacy_data(conn) -> bool:
     return False
 
 
-def _ensure_creator(conn) -> int:
+def _ensure_creator(conn: sqlite3.Connection) -> int:
     """Legt den Ersteller-Account an (falls nötig) und gibt seine id zurück.
 
-    sec-4/mig-2: Wird nur bei vorhandenen Altdaten aufgerufen. Ist KEIN
+    Wird nur bei vorhandenen Altdaten aufgerufen. Ist KEIN
     ``CREATOR_PASSWORD`` gesetzt, wird die Migration ABGEBROCHEN, statt still ein
     loginbares Default-Konto (admin@localhost / 'changeme') anzulegen, das alle
     migrierten Daten besäße. Der Aufrufer (``run_migrations``) rollt die
@@ -69,7 +70,7 @@ def _ensure_creator(conn) -> int:
         raise MigrationConfigError(
             "Altdaten gefunden, aber CREATOR_PASSWORD ist nicht gesetzt. "
             "Die Migration ordnet alle vorhandenen Jobs/Firmen/Profile einem "
-            "Ersteller-Account zu — dafür muss ein echtes Passwort gesetzt sein. "
+            "Ersteller-Account zu, dafür muss ein echtes Passwort gesetzt sein. "
             "Bitte CREATOR_EMAIL (optional, Default admin@localhost) und "
             "CREATOR_PASSWORD in der Umgebung/backend/.env setzen und die "
             "Migration erneut ausführen. Es wird KEIN Default-Passwort angelegt."
@@ -83,10 +84,11 @@ def _ensure_creator(conn) -> int:
         "INSERT INTO users (email, password_hash) VALUES (?, ?)",
         (email, auth.hash_password(password)),
     )
+    assert cur.lastrowid is not None  # nach einem INSERT immer gesetzt
     return cur.lastrowid
 
 
-def _recreate_fts_triggers(conn) -> None:
+def _recreate_fts_triggers(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
         CREATE TRIGGER IF NOT EXISTS after_job_insert AFTER INSERT ON jobs BEGIN
@@ -111,7 +113,7 @@ def _recreate_fts_triggers(conn) -> None:
     )
 
 
-def _migrate_to_v1(conn, creator_id: int | None) -> None:
+def _migrate_to_v1(conn: sqlite3.Connection, creator_id: int | None) -> None:
     """Rebuild von companies/jobs auf Composite-UNIQUE + user_id/source."""
     assign = creator_id if creator_id is not None else 0
 
@@ -216,7 +218,7 @@ def run_migrations() -> None:
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version >= SCHEMA_VERSION:
-            return  # bereits migriert — no-op
+            return  # bereits migriert, no-op
 
         conn.execute("BEGIN")
         # users-Tabelle immer anlegen.
@@ -238,7 +240,7 @@ def run_migrations() -> None:
         logger.info("Migration auf Schema v%s abgeschlossen.", SCHEMA_VERSION)
     except Exception:
         conn.execute("ROLLBACK")
-        logger.exception("Migration fehlgeschlagen — Rollback auf Ursprungsschema.")
+        logger.exception("Migration fehlgeschlagen, Rollback auf Ursprungsschema.")
         raise
     finally:
         conn.close()

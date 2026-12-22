@@ -3,10 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="JobRadar: Die intelligente Deep-Research Suchmaschine für versteckte KMU-Stellenangebote in Deutschland, Österreich und der Schweiz.">
+    <meta name="description" content="JobRadar: Suchmaschine für versteckte KMU-Stellenangebote in Deutschland, Österreich und der Schweiz.">
     <meta name="theme-color" content="#0e121e">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📡</text></svg>" type="image/svg+xml">
-    <title>JobRadar | Premium Deep-Research Job-Suchmaschine</title>
+    <title>JobRadar | Stellensuche bei kleinen und mittleren Betrieben</title>
     
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -24,7 +24,7 @@
 <body>
     <div class="toast-container" id="toast-container"></div>
 
-    <!-- 0. AUTH SCREEN (Login / Registrierung — wird vor dem Onboarding gezeigt) -->
+    <!-- 0. AUTH SCREEN (Login / Registrierung, wird vor dem Onboarding gezeigt) -->
     <div id="auth-screen" class="screen active">
         <div class="glass-card onboarding-card">
             <div class="brand">
@@ -62,7 +62,7 @@
             <div class="brand">
                 <i data-lucide="radar" class="brand-icon"></i>
                 <h1>JobRadar</h1>
-                <p class="brand-tagline">Die Deep-Research Suchmaschine für versteckte KMU-Jobs</p>
+                <p class="brand-tagline">Stellensuche bei kleinen und mittleren Betrieben</p>
             </div>
             
             <form id="onboarding-form" onsubmit="handleOnboarding(event)">
@@ -135,7 +135,7 @@
                 <!-- Submit -->
                 <button type="submit" class="btn btn-primary btn-block">
                     <i data-lucide="search-code"></i>
-                    <span>Deep-Research starten</span>
+                    <span>Suche starten</span>
                 </button>
             </form>
         </div>
@@ -209,11 +209,11 @@
                     </a>
                 </nav>
                 <div class="sidebar-footer">
-                    <button class="btn btn-outline btn-block" onclick="resetApp()">
+                    <button class="btn btn-outline btn-block" onclick="resetApp()" aria-label="Neue Suche" title="Neue Suche">
                         <i data-lucide="refresh-cw"></i>
                         <span>Neue Suche</span>
                     </button>
-                    <button class="btn btn-outline btn-block" onclick="handleLogout()" style="margin-top:8px;">
+                    <button class="btn btn-outline btn-block" onclick="handleLogout()" style="margin-top:8px;" aria-label="Abmelden" title="Abmelden">
                         <i data-lucide="log-out"></i>
                         <span>Abmelden</span>
                     </button>
@@ -226,13 +226,13 @@
                 <header class="content-header">
                     <div class="header-search">
                         <i data-lucide="search"></i>
-                        <input type="text" id="global-search" placeholder="Durchsuche Stellenangebote via FTS5..." oninput="handleGlobalSearch(this.value)">
+                        <input type="text" id="global-search" placeholder="Stellen durchsuchen, z. B. Python oder Buchhaltung" oninput="handleGlobalSearch(this.value)">
                     </div>
                     
-                    <!-- NEU: DYNAMISCHER KI-MATCH-FILTER -->
+                    <!-- Fokus der Bewertung -->
                     <div class="header-ki-filter glass-card">
                         <i data-lucide="sparkles" class="text-purple"></i>
-                        <input type="text" id="target-role-filter" placeholder="KI-Match-Fokus (z. B. Python Entwickler)...">
+                        <input type="text" id="target-role-filter" placeholder="Fokus der Bewertung (z. B. Python Entwickler)...">
                         <button class="btn-ki-update" id="btn-recalculate" onclick="recalculateScores()">
                             <i data-lucide="refresh-cw"></i>
                             <span>Scores berechnen</span>
@@ -462,7 +462,7 @@
                                 <label for="profile-priorities-input">Was mir wichtig ist (Optional)</label>
                                 <textarea id="profile-priorities-input" class="form-control" rows="3" maxlength="500"
                                     placeholder="z. B. flexible Arbeitszeiten, wenig Reisetätigkeit, starke Lernkultur, Fokus auf Backend..."></textarea>
-                                <small class="text-muted">Fließt in die KI-Bewertung ein (max. 500 Zeichen).</small>
+                                <small class="text-muted">Fließt in die Bewertung ein (max. 500 Zeichen).</small>
                             </div>
                         </div>
                         
@@ -567,7 +567,7 @@
                 </div>
 
                 <div class="modal-tabs">
-                    <button class="modal-tab-btn active" onclick="switchModalTab(event, 'modal-tab-match')">KI-Analyse</button>
+                    <button class="modal-tab-btn active" onclick="switchModalTab(event, 'modal-tab-match')">Bewertung</button>
                     <button class="modal-tab-btn" onclick="switchModalTab(event, 'modal-tab-text')">Stellentext</button>
                 </div>
 

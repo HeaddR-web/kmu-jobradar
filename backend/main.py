@@ -1,78 +1,84 @@
-# ==========================================================================
-# SYSTEM IMPORTS & WARNING FILTERS (PEP 8 COMPLIANT)
-# ==========================================================================
+"""HTTP- und WebSocket-Schnittstelle von JobRadar."""
 import asyncio
 import json
 import os
-import warnings
+import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Any
 
-warnings.filterwarnings("ignore")
-
-# ==========================================================================
-# THIRD-PARTY IMPORTS
-# ==========================================================================
+import httpx
+import uvicorn
 from fastapi import (
+    Cookie,
+    Depends,
     FastAPI,
     Form,
-    WebSocket,
-    WebSocketDisconnect,
     HTTPException,
     Request,
     Response,
-    Depends,
-    Cookie,
+    WebSocket,
+    WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-import uvicorn
 
-# ==========================================================================
-# LOCAL APPLICATION IMPORTS
-# ==========================================================================
-from contextlib import asynccontextmanager
-
-# .env-Datei zentral in os.environ laden — MUSS vor dem database-Import laufen, damit
-# ein konfigurierter DB-Pfad (JOBRADAR_DB_PATH) bereits beim Auflösen von database.DB_PATH
-# greift. config.load_env() füllt nur os.environ; die verteilten os.environ.get(...)-
-# Lesestellen in den übrigen Backend-Modulen bleiben gültig.
 import config
+
+# Muss vor dem Import von database laufen: dort wird JOBRADAR_DB_PATH beim Laden gelesen.
 if config.load_env():
     print("[Config] .env-Konfiguration erfolgreich geladen.")
 
-from database import get_db, get_db_connection
-from migrations import run_migrations
+import auth
 from cv_parser import CVParser
-from scheduler import task_manager
+from database import get_db, get_db_connection
+from db_cleanup import cleanup_database
+from discovery_engine import DiscoveryEngine
 from job_title import choose_title
-from matching_engine import parse_locations, is_staffing_agency
+from matching_engine import MatchingEngine, is_staffing_agency, parse_locations
+from migrations import run_migrations
+from scheduler import task_manager
 from search_location import SearchLocationError, locate_search_cities
 from url_safety import is_safe_http_url
-import auth
+
+# asyncio hält Aufgaben nur schwach: ohne diese Referenz kann eine mitten im Lauf verschwinden.
+_background_tasks: set[asyncio.Task[None]] = set()
 
 
-# Moderner Lifespan Context-Manager (ersetzt deprecated @app.on_event)
+def _json_object(text: str | None) -> dict[str, Any]:
+    """Liest ein JSON-Objekt aus der Datenbank. Leer oder unlesbar ergibt {}."""
+    try:
+        value = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _database_error(action: str, error: sqlite3.Error) -> HTTPException:
+    """Einzelheiten gehören ins Protokoll, nicht in die Antwort an den Browser."""
+    print(f"[Datenbank] {action} fehlgeschlagen: {error}")
+    return HTTPException(status_code=500, detail=f"{action} fehlgeschlagen. Bitte später noch einmal versuchen.")
+
+
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Führt Startup- und Shutdown-Logik sauber über den Lifecycle-Manager aus."""
-    # --- STARTUP ---
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Bringt die Datenbank vor der ersten Anfrage auf den aktuellen Stand."""
     run_migrations()
     print("FastAPI Server startet, SQLite DB migriert/initialisiert.")
     try:
-        from db_cleanup import cleanup_database
         cleanup_database()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 (Aufräumen ist entbehrlich, der Server startet trotzdem)
         print(f"[Startup Cleanup Error] {e}")
 
-    yield  # Server läuft
+    yield
 
-    # --- SHUTDOWN ---
     print("[Shutdown] Server wird heruntergefahren.")
 
-app = FastAPI(title="JobRadar Deep-Research API", version="1.0", lifespan=lifespan)
+app = FastAPI(title="JobRadar API", version="1.0", lifespan=lifespan)
 
 # Mount das statische Frontend-Verzeichnis (wird direkt mitserviert)
 FRONTEND_DIR = Path(__file__).parent.parent / "frontend"
@@ -81,7 +87,7 @@ FRONTEND_DIR = Path(__file__).parent.parent / "frontend"
 NO_CACHE = {"Cache-Control": "no-cache"}
 
 class FrontendFiles(StaticFiles):
-    def file_response(self, *args, **kwargs):
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
         response = super().file_response(*args, **kwargs)
         response.headers.update(NO_CACHE)
         return response
@@ -101,23 +107,23 @@ app.add_middleware(
 )
 
 @app.get("/")
-def read_root():
+def read_root() -> FileResponse:
     """Serviert das Einstiegs-HTML für das Frontend."""
     return FileResponse(FRONTEND_DIR / "index.html", headers=NO_CACHE)
 
-# --- AUTH-ENDPUNKTE (U2) ---
+# --- AUTH-ENDPUNKTE ---
 
 
 def _client_ip(request: Request) -> str:
     """Best-effort Client-IP für das Rate-Limit.
 
-    SICHERHEIT (sec-1): ``X-Forwarded-For`` ist client-kontrolliert. Würde der
+    SICHERHEIT: ``X-Forwarded-For`` ist client-kontrolliert. Würde der
     Header bedingungslos vertraut, könnte ein Angreifer ihn pro Request rotieren
-    und so für jeden Versuch einen frischen Rate-Limit-Bucket erhalten — das
+    und so für jeden Versuch einen frischen Rate-Limit-Bucket erhalten, das
     Limit wäre wirkungslos. Die App läuft uvicorn direkt (kein vertrauenswürdiger
     Proxy davor), daher per Default ``request.client.host``. Nur wenn der Betreiber
-    explizit ``TRUSTED_PROXY`` (truthy) setzt — d.h. tatsächlich ein Reverse-Proxy
-    davorsteht, der den Header setzt — wird ``X-Forwarded-For`` ausgewertet, und
+    explizit ``TRUSTED_PROXY`` (truthy) setzt, d.h. tatsächlich ein Reverse-Proxy
+    davorsteht, der den Header setzt, wird ``X-Forwarded-For`` ausgewertet, und
     dann der RECHTESTE Wert (der vom vertrauenswürdigen Proxy angehängte, also der
     nächste Hop), nicht der linkeste (angreiferkontrollierte).
     """
@@ -140,13 +146,13 @@ async def register(
     request: Request,
     email: str = Form(...),
     password: str = Form(...),
-):
+) -> dict[str, Any]:
     """Legt einen neuen Nutzer an (E-Mail + Passwort). Lehnt Duplikate ab."""
     if not auth.check_rate_limit(_client_ip(request), "register"):
         raise HTTPException(status_code=429, detail="Zu viele Versuche. Bitte kurz warten.")
 
-    # sec-2: Registrierungs-Gate. Auf "false" lehnt der Endpunkt ALLE neuen
-    # Registrierungen ab — der Betreiber kann die Registrierung nach dem
+    # Registrierungs-Gate. Auf "false" lehnt der Endpunkt ALLE neuen
+    # Registrierungen ab, der Betreiber kann die Registrierung nach dem
     # Onboarding des Freundeskreises schließen und damit das Enumeration-Orakel
     # (siehe 409-Hinweis unten) endgültig beschränken. Default "true" (offen).
     if os.environ.get("REGISTRATION_OPEN", "true").lower() not in ("1", "true", "yes"):
@@ -165,9 +171,9 @@ async def register(
             "SELECT id FROM users WHERE email = ?", (email,)
         ).fetchone()
         if existing:
-            # sec-2 (akzeptierter Tradeoff): Das 409 verrät, dass die E-Mail bereits
+            # Bewusst in Kauf genommen: Das 409 verrät, dass die E-Mail bereits
             # existiert (User-Enumeration). Für diese private, selbst gehostete
-            # Freundeskreis-Instanz ist das bewusst akzeptiert — die UX (klarer
+            # Freundeskreis-Instanz ist das bewusst akzeptiert, die UX (klarer
             # "bereits registriert"-Hinweis) wiegt schwerer. Das Orakel ist
             # zweifach beschränkt: durch das (nun wirksame) Rate-Limit pro IP/E-Mail
             # und durch das REGISTRATION_OPEN-Gate (Registrierung nach Onboarding
@@ -191,13 +197,13 @@ async def login(
     response: Response,
     email: str = Form(...),
     password: str = Form(...),
-):
+) -> dict[str, Any]:
     """Prüft Zugangsdaten (timing-sicher) und setzt bei Erfolg ein Session-Cookie."""
     if not auth.check_rate_limit(_client_ip(request), "login"):
         raise HTTPException(status_code=429, detail="Zu viele Versuche. Bitte kurz warten.")
 
     email = _normalize_email(email)
-    # sec-1: Zusätzliche Per-Account-Drossel — Header-/IP-Rotation kann das Limit
+    # Zusätzliche Per-Account-Drossel, Header-/IP-Rotation kann das Limit
     # auf einem einzelnen Konto so nicht vollständig umgehen.
     if not auth.check_email_rate_limit(email):
         raise HTTPException(status_code=429, detail="Zu viele Versuche. Bitte kurz warten.")
@@ -224,8 +230,8 @@ async def login(
 @app.post("/api/logout")
 async def logout(
     response: Response,
-    jr_session: Optional[str] = Cookie(default=None),
-):
+    jr_session: str | None = Cookie(default=None),
+) -> dict[str, Any]:
     """Invalidiert die aktuelle Session serverseitig und löscht das Cookie."""
     # Token direkt aus dem Cookie lesen (Depends würde sonst 401 erzwingen).
     if jr_session:
@@ -235,7 +241,7 @@ async def logout(
 
 
 @app.get("/api/me")
-async def get_me(user_id: int = Depends(auth.current_user)):
+async def get_me(user_id: int = Depends(auth.current_user)) -> dict[str, Any]:
     """Gibt den aktuell eingeloggten Nutzer zurück (oder 401 ohne Session)."""
     conn = get_db_connection()
     try:
@@ -251,10 +257,8 @@ async def get_me(user_id: int = Depends(auth.current_user)):
 
 # --- ENDPUNKTE ---
 
-# /api/upload-cv wurde entfernt, da der CV-Parser durch das manuelle Profil-Management ersetzt wurde.
-
 @app.get("/api/clarify-profession")
-async def clarify_profession(q: str):
+async def clarify_profession(q: str) -> dict[str, Any]:
     """
     Nimmt den eingegebenen Beruf und prüft über lokale Mappings,
     ob dieser mehrdeutig ist. Liefert Vorschläge zur Präzisierung.
@@ -291,10 +295,22 @@ async def clarify_profession(q: str):
         if key in q_clean:
             return {"is_ambiguous": True, "is_family": False, "suggestions": suggestions}
 
-    # Kein Gemini-Fallback mehr (Entscheidung 12.10.2026: nur freigegebene
-    # öffentliche Texte an Gemini). Unbekannte Begriffe gelten als eindeutig.
-
+    # Unbekannte Begriffe gelten als eindeutig.
     return {"is_ambiguous": False, "suggestions": []}
+
+
+def _parse_skills(text: str | None) -> list[str]:
+    """Nimmt eine JSON-Liste oder eine Aufzählung mit Kommas."""
+    if not text:
+        return []
+    try:
+        value = json.loads(text)
+    except ValueError:
+        value = None
+    if isinstance(value, list):
+        return [str(skill) for skill in value]
+    return [skill.strip() for skill in text.split(",") if skill.strip()]
+
 
 @app.post("/api/onboarding")
 async def onboarding(
@@ -303,22 +319,22 @@ async def onboarding(
     industry: str = Form(...),
     profession: str = Form(...),
     work_model: str = Form(...),
-    skills: Optional[str] = Form(None),
+    skills: str | None = Form(None),
     clear_previous: bool = Form(True),
     user_id: int = Depends(auth.current_user),
-):
+) -> dict[str, Any]:
     """
     Speichert die Onboarding-Kriterien des Users und stößt
-    die asynchrone Deep-Research Suche im Hintergrund an.
+    die asynchrone Suche im Hintergrund an.
     """
     # Erst den Ort prüfen: ohne brauchbaren Ort bleibt das Profil unverändert und kein Lauf startet.
     try:
         locations, missing_locations = await locate_search_cities(city)
     except SearchLocationError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     city_names = [loc.name for loc in locations]
 
-    # 1. Onboarding-Profil in DB anlegen oder updaten (nur für diesen Nutzer, U3)
+    # 1. Onboarding-Profil in DB anlegen oder updaten (nur für diesen Nutzer)
     with get_db() as conn:
         cursor = conn.cursor()
 
@@ -327,51 +343,43 @@ async def onboarding(
             (user_id,),
         )
         row = cursor.fetchone()
-        
+
         radius_val = radius_km if radius_km > 0 else 50
-        
-        parsed_skills = []
-        if skills:
-            try:
-                parsed_skills = json.loads(skills)
-            except Exception:
-                parsed_skills = [s.strip() for s in skills.split(",") if s.strip()]
-                
+
+        parsed_skills = _parse_skills(skills)
+
         if row:
             profile_id = row["id"]
-            try:
-                profile_data = json.loads(row["parsed_json"])
-            except Exception:
-                profile_data = {}
-                
+            profile_data = _json_object(row["parsed_json"])
+
             profile_data["locations"] = city_names
             profile_data["radius_km"] = radius_val
             profile_data["industry"] = industry
             profile_data["profession"] = profession
             profile_data["skills"] = parsed_skills
             profile_data["work_model"] = work_model
-            
+
             target_role = profession if profession.strip() else industry
             profile_data["target_roles"] = [target_role]
-                
+
             cursor.execute("""
-                UPDATE user_profile 
-                SET parsed_json = ?, last_updated = CURRENT_TIMESTAMP 
+                UPDATE user_profile
+                SET parsed_json = ?, last_updated = CURRENT_TIMESTAMP
                 WHERE id = ?
             """, (json.dumps(profile_data, ensure_ascii=False), profile_id))
         else:
             # Neues abgeleitetes Profil erstellen
             direction = profession if profession.strip() else industry
             derived_profile = CVParser.generate_derived_profile(direction, ", ".join(city_names), radius_val)
-            
-            profile_dict = derived_profile.dict()
+
+            profile_dict = derived_profile.model_dump()
             profile_dict["name"] = "Kandidat"
             profile_dict["email"] = ""
             profile_dict["industry"] = industry
             profile_dict["profession"] = profession
             profile_dict["skills"] = parsed_skills
             profile_dict["work_model"] = work_model
-            
+
             cursor.execute("""
                 INSERT INTO user_profile (user_id, full_text, parsed_json)
                 VALUES (?, ?, ?)
@@ -390,17 +398,17 @@ async def onboarding(
         "clear_previous": clear_previous
     }
 
-    # Task-ID generieren und Hintergrundsuche starten (an user_id gebunden, U3)
+    # Task-ID generieren und Hintergrundsuche starten (an user_id gebunden)
     task_id = task_manager.start_deep_research(criteria, user_id)
-    
+
     return {
         "success": True,
         "task_id": task_id,
-        "message": "Deep-Research Hintergrundlauf gestartet!"
+        "message": "Suchlauf gestartet."
     }
 
 def _safe_job_links(job_dict: dict) -> dict:
-    """t-122: unsichere Links (javascript:, data: ...) aus dem Altbestand leeren.
+    """Unsichere Links (javascript:, data: ...) aus dem Altbestand leeren.
 
     Neue Zeilen prüft schon der Schreibpfad, aber Jobs und Firmen-Websites aus
     älteren Läufen stehen ungeprüft in der DB und gingen sonst ans Frontend.
@@ -414,132 +422,125 @@ def _safe_job_links(job_dict: dict) -> dict:
 
 def _freshness_factor(created_at: str) -> float:
     """Aktualitätsfaktor wie StepStone/LinkedIn: neue Jobs ranken höher."""
-    from datetime import datetime, timezone
     try:
         dt = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        days = (datetime.now(timezone.utc) - dt).days
-        if days <= 7:   return 1.0
-        if days <= 30:  return 0.85
-        if days <= 90:  return 0.6
-        return 0.3
-    except Exception:
+            dt = dt.replace(tzinfo=UTC)
+        days = (datetime.now(UTC) - dt).days
+    except ValueError:
         return 1.0
+    if days <= 7:
+        return 1.0
+    if days <= 30:
+        return 0.85
+    if days <= 90:
+        return 0.6
+    return 0.3
+
+
+def _fts_query(text: str) -> str:
+    """Macht aus der Eingabe eine FTS5-Abfrage: alle Wörter, das letzte als Wortanfang.
+
+    Ohne Anführungszeichen liest FTS5 Eingaben wie "C++" oder "Koch (m/w/d)" als
+    eigene Abfragesprache und bricht mit einem Syntaxfehler ab. Endet die Eingabe
+    auf ein Sonderzeichen, gilt das Wort als fertig getippt: "C++" soll nicht jedes
+    Wort finden, das mit c beginnt.
+    """
+    words = [w for w in text.replace('"', " ").split() if any(ch.isalnum() for ch in w)]
+    if not words:
+        return ""
+    return " ".join(f'"{w}"' for w in words) + ("*" if words[-1][-1].isalnum() else "")
+
+
+def _job_for_dashboard(row: sqlite3.Row) -> dict[str, Any]:
+    """Ergänzt eine Zeile um Anzeige-Score, Herkunft und Vermittler-Hinweis.
+
+    Der gespeicherte fit_score bleibt unverändert. Abgewertet wird nur
+    display_score, nach dem das Dashboard sortiert.
+    """
+    job = _safe_job_links(dict(row))
+    job["parsed_json"] = _json_object(row["parsed_json"])
+    job["matching_reasons"] = _json_object(row["matching_reasons"])
+
+    freshness = _freshness_factor(row["created_at"] or "")
+    sources = row["source_count"] or 1
+    confidence = 1.0 + min((sources - 1) * 0.05, 0.15)  # +5 % je weitere Quelle, höchstens +15 %
+    is_staffing = is_staffing_agency(job.get("company_name") or "", job.get("raw_text") or "")
+    penalty = STAFFING_PENALTY if is_staffing else 0
+
+    job["freshness_factor"] = round(freshness, 2)
+    job["source_count"] = sources
+    if job.get("source") not in ("career_page", "bundesagentur"):
+        job["source"] = "career_page"  # Zeilen aus der Zeit vor der Spalte
+    job["is_staffing"] = is_staffing
+    job["display_score"] = max(0, round((row["fit_score"] or 0) * freshness * confidence) - penalty)
+    return job
+
+
+# Abzug für Zeitarbeit und Personalvermittlung in der Sortierung.
+STAFFING_PENALTY = 15
+
+_JOB_LIST_SQL = """
+    SELECT j.*, c.name AS company_name, c.city AS company_city, c.domain AS company_website,
+           c.street AS company_street, c.postcode AS company_postcode
+    FROM jobs j
+    LEFT JOIN companies c ON j.company_id = c.id
+    WHERE j.user_id = ? AND j.fit_score >= ?
+      AND (j.expires_at IS NULL OR j.expires_at = '' OR j.expires_at > datetime('now'))
+"""
+# Bei vergleichbarer Passung (gleiche Zehnergruppe) stehen Karriereseiten vor der
+# Bundesagentur, darüber hinaus entscheidet die Passung.
+_JOB_LIST_ORDER = """
+    ORDER BY (j.fit_score / 10) DESC,
+             CASE WHEN j.source = 'career_page' THEN 0 ELSE 1 END,
+             j.fit_score DESC, j.created_at DESC
+    LIMIT ? OFFSET ?
+"""
 
 
 @app.get("/api/jobs")
 def get_jobs(
-    q: Optional[str] = None,
+    q: str | None = None,
     min_score: int = 0,
-    status: Optional[str] = None,
+    status: str | None = None,
     limit: int = 100,
     offset: int = 0,
     user_id: int = Depends(auth.current_user),
-):
+) -> list[dict[str, Any]]:
     """
-    Liefert die Jobs des angemeldeten Nutzers aus der Datenbank zurück (U3).
-    Nutzt SQLite FTS5 für ultraschnelle, gewichtete Suchen bei Suchanfragen.
+    Liefert die Jobs des angemeldeten Nutzers aus der Datenbank zurück.
+    Ein Suchtext läuft über die FTS5-Volltextsuche von SQLite.
     """
+    fts_query = _fts_query(q or "")
+    if q and q.strip() and not fts_query:
+        return []  # nur Satzzeichen, dazu kann es keinen Treffer geben
+
+    sql = _JOB_LIST_SQL
+    params: list[Any] = [user_id, min_score]
+    if fts_query:
+        sql += " AND j.id IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ?)"
+        params.append(fts_query)
+    if status:
+        sql += " AND j.status = ?"
+        params.append(status)
+    params += [limit, offset]
+
     with get_db() as conn:
-        cursor = conn.cursor()
-
-        query_parts = []
-        params = []
-
-        # Abgelaufene Stellen standardmäßig ausblenden
-        expiry_filter = "AND (j.expires_at IS NULL OR j.expires_at = '' OR j.expires_at > datetime('now'))"
-
-        if q:
-            sql = """
-                SELECT j.*, c.name as company_name, c.city as company_city, c.domain as company_website,
-                       c.street as company_street, c.postcode as company_postcode
-                FROM jobs j
-                LEFT JOIN companies c ON j.company_id = c.id
-                WHERE j.user_id = ?
-                AND j.id IN (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH ?)
-                AND j.fit_score >= ?
-            """ + expiry_filter
-            params.append(user_id)
-            params.append(f"{q}*")
-            params.append(min_score)
-        else:
-            sql = """
-                SELECT j.*, c.name as company_name, c.city as company_city, c.domain as company_website,
-                       c.street as company_street, c.postcode as company_postcode
-                FROM jobs j
-                LEFT JOIN companies c ON j.company_id = c.id
-                WHERE j.user_id = ?
-                AND j.fit_score >= ?
-            """ + expiry_filter
-            params.append(user_id)
-            params.append(min_score)
-
-        if status:
-            sql += " AND j.status = ?"
-            params.append(status)
-
-        # U5/AE4: Karriereseiten-Treffer sind das Hauptangebot und stehen bei
-        # vergleichbarer Passung ÜBER BA-Treffern. „Vergleichbar" = gleiche
-        # 10er-Score-Bande (z.B. 80–89): innerhalb der Bande zuerst career_page,
-        # dann bundesagentur; quer über Banden bleibt die Passung führend.
-        sql += (
-            " ORDER BY (j.fit_score / 10) DESC,"
-            " CASE WHEN j.source = 'career_page' THEN 0 ELSE 1 END,"
-            " j.fit_score DESC, j.created_at DESC LIMIT ? OFFSET ?"
-        )
-        params += [limit, offset]
-        
         try:
-            cursor.execute(sql, params)
-            rows = cursor.fetchall()
-            
-            jobs = []
-            for row in rows:
-                job_dict = _safe_job_links(dict(row))
-                # JSON-Felder parsen
-                try:
-                    job_dict["parsed_json"] = json.loads(row["parsed_json"]) if row["parsed_json"] else {}
-                except Exception:
-                    job_dict["parsed_json"] = {}
+            rows = conn.execute(sql + _JOB_LIST_ORDER, params).fetchall()
+        except sqlite3.Error as e:
+            raise _database_error("Laden der Stellen", e) from e
+    return [_job_for_dashboard(row) for row in rows]
 
-                try:
-                    job_dict["matching_reasons"] = json.loads(row["matching_reasons"]) if row["matching_reasons"] else {}
-                except Exception:
-                    job_dict["matching_reasons"] = {}
-
-                # display_score = fit_score × Aktualität × Confidence-Boost
-                ff = _freshness_factor(row["created_at"] or "")
-                sc = row["source_count"] if "source_count" in row.keys() else 1
-                confidence_boost = 1.0 + min((sc - 1) * 0.05, 0.15)  # +5% pro Extra-Quelle, max +15%
-                job_dict["freshness_factor"] = round(ff, 2)
-                job_dict["source_count"] = sc
-                # U5/R5: Herkunft immer mitliefern (Default career_page für Altzeilen)
-                src = job_dict.get("source")
-                job_dict["source"] = src if src in ("career_page", "bundesagentur") else "career_page"
-                # U4/R3: Vermittler-Flag (aus parsed_json) als Top-Level-Feld ausweisen und
-                # im Ranking abwerten — NUR display_score (Sortierung), nie der gespeicherte
-                # fit_score. So rankt Zeitarbeit unter direkten Arbeitgebern, ohne gelöscht
-                # zu werden, und das Badge übersteht den Reload (Flag persistiert in parsed_json).
-                is_staffing = is_staffing_agency(job_dict.get("company_name") or "", job_dict.get("raw_text") or "")
-                job_dict["is_staffing"] = is_staffing
-                staffing_penalty = 15 if is_staffing else 0
-                job_dict["display_score"] = max(0, round((row["fit_score"] or 0) * ff * confidence_boost) - staffing_penalty)
-
-                jobs.append(job_dict)
-                
-            return jobs
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Datenbankfehler: {str(e)}")
 
 @app.put("/api/jobs/{job_id}/status")
 async def update_job_status(
     job_id: int,
     status: str,
     user_id: int = Depends(auth.current_user),
-):
+) -> dict[str, Any]:
     """
-    Aktualisiert den Status eines Jobs (nur eigene Jobs, U3). Bei 'rejected' wird
+    Aktualisiert den Status eines Jobs (nur eigene Jobs). Bei 'rejected' wird
     der Feedback-Loop ausgelöst: ähnliche Jobs erhalten einen Score-Abzug.
     """
     valid_statuses = ["new", "applied", "interviewing", "rejected", "archive"]
@@ -554,27 +555,26 @@ async def update_job_status(
                 (status, job_id, user_id),
             )
             conn.commit()
-            if cursor.rowcount == 0:
-                raise HTTPException(status_code=404, detail="Job nicht gefunden.")
-        except HTTPException:
-            raise
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Fehler beim Update: {str(e)}")
+        except sqlite3.Error as e:
+            raise _database_error("Ändern des Status", e) from e
+    if cursor.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Job nicht gefunden.")
 
     # Feedback-Loop: abgelehnte Jobs als Anti-Pattern nutzen (wie Indeed "Not Interested")
     if status == "rejected":
-        asyncio.create_task(_apply_rejection_feedback(user_id))
+        task = asyncio.create_task(_apply_rejection_feedback(user_id))
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
 
     return {"success": True, "message": f"Jobstatus erfolgreich auf '{status}' aktualisiert."}
 
 
-async def _apply_rejection_feedback(user_id: int):
+async def _apply_rejection_feedback(user_id: int) -> None:
     """
     Liest die abgelehnten Jobs DES NUTZERS als Anti-Pattern und gibt ähnlichen
-    neuen Jobs desselben Nutzers einen Score-Abzug (U3-Isolation). Läuft
+    neuen Jobs desselben Nutzers einen Score-Abzug. Läuft
     asynchron im Hintergrund nach jeder Ablehnung.
     """
-    from matching_engine import MatchingEngine
     with get_db() as conn:
         try:
             cursor = conn.cursor()
@@ -596,20 +596,20 @@ async def _apply_rejection_feedback(user_id: int):
             for row in cursor.fetchall():
                 sim = MatchingEngine.calculate_cosine_similarity(row["raw_text"] or "", anti_pattern)
                 if sim > 0.55:  # Klar ähnlich zu abgelehntem Muster
-                    penalty = max(5, int(row["fit_score"] * 0.12))  # max 12% Abzug
-                    new_score = max(0, (row["fit_score"] or 0) - penalty)
+                    score = row["fit_score"] or 0
+                    new_score = max(0, score - max(5, int(score * 0.12)))  # 12 %, mindestens 5 Punkte
                     cursor.execute("UPDATE jobs SET fit_score = ? WHERE id = ?", (new_score, row["id"]))
                     updated += 1
 
             if updated:
                 conn.commit()
                 print(f"[Feedback] Anti-Pattern-Abzug für {updated} ähnliche Jobs.")
-        except Exception as e:
+        except sqlite3.Error as e:
             print(f"[Feedback Error] {e}")
 
 @app.get("/api/user-profile")
-def get_user_profile(user_id: int = Depends(auth.current_user)):
-    """Gibt das aktuell gespeicherte Profil des Nutzers zurück (U3)."""
+def get_user_profile(user_id: int = Depends(auth.current_user)) -> dict[str, Any]:
+    """Gibt das aktuell gespeicherte Profil des Nutzers zurück."""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -622,40 +622,36 @@ def get_user_profile(user_id: int = Depends(auth.current_user)):
         return {"profile": None}
     return {"profile": json.loads(row[0])}
 
-# List imported at top of file
-
-# Serverseitige Obergrenze für den Freitext „was mir wichtig ist" (U4).
-# Begrenzt die Promptlänge und dämpft Prompt-Injection (lange Instruktionsblöcke).
+# Obergrenze für den Freitext „was mir wichtig ist".
 PRIORITIES_TEXT_MAX_LEN = 500
 
 
 class UserProfileSaveRequest(BaseModel):
-    name: Optional[str] = ""
-    email: Optional[str] = ""
-    skills: List[str] = []
-    profession: Optional[str] = ""
-    city: Optional[str] = ""
+    name: str | None = ""
+    email: str | None = ""
+    skills: list[str] = []
+    profession: str | None = ""
+    city: str | None = ""
     radius_km: int = 25
-    work_model: Optional[str] = "remote"
-    languages: List[str] = ["Deutsch"]
-    experience_summary: Optional[str] = ""
-    # R6: explizites Erfahrungsniveau (z. B. "Junior", "Mid-Level", "Senior")
-    experience_level: Optional[str] = ""
-    # R6: optionaler Freitext „was mir wichtig ist" — fließt in die Bewertung ein (U4)
-    priorities_text: Optional[str] = ""
+    work_model: str | None = "remote"
+    languages: list[str] = ["Deutsch"]
+    experience_summary: str | None = ""
+    # Erfahrungsniveau (z. B. "Junior", "Mid-Level", "Senior")
+    experience_level: str | None = ""
+    # Freiwilliger Freitext „was mir wichtig ist", fließt in die Bewertung ein
+    priorities_text: str | None = ""
 
-async def recalculate_all_job_scores(user_profile: dict, user_id: int):
-    """Berechnet die Fit-Scores NUR der Jobs des Nutzers neu (U3-Isolation)."""
-    from matching_engine import MatchingEngine
+async def recalculate_all_job_scores(user_profile: dict, user_id: int) -> None:
+    """Berechnet die Fit-Scores NUR der Jobs des Nutzers neu."""
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT id, raw_text, title FROM jobs WHERE user_id = ?", (user_id,))
         jobs = cursor.fetchall()
         for job in jobs:
             try:
-                evaluation = await MatchingEngine.evaluate_fit_with_llm(job["raw_text"], user_profile)
+                evaluation = await MatchingEngine.evaluate_fit(job["raw_text"], user_profile)
                 evaluation.title = choose_title(job["title"], job["raw_text"])
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 (eine kaputte Stelle darf die übrigen nicht aufhalten)
                 print(f"[Recalculate] Job {job['id']} übersprungen: {e}")
                 continue
             cursor.execute("""
@@ -666,7 +662,7 @@ async def recalculate_all_job_scores(user_profile: dict, user_id: int):
                 evaluation.title,
                 evaluation.fit_score,
                 json.dumps({"pros": evaluation.pros, "cons": evaluation.cons, "red_flags": evaluation.red_flags}, ensure_ascii=False),
-                json.dumps(evaluation.dict(), ensure_ascii=False),
+                json.dumps(evaluation.model_dump(), ensure_ascii=False),
                 job["id"],
                 user_id,
             ))
@@ -676,18 +672,18 @@ async def recalculate_all_job_scores(user_profile: dict, user_id: int):
 async def save_user_profile(
     profile_req: UserProfileSaveRequest,
     user_id: int = Depends(auth.current_user),
-):
+) -> dict[str, Any]:
     """
-    Speichert das Benutzerprofil des Nutzers (U3) und stößt eine Echtzeit-
+    Speichert das Benutzerprofil des Nutzers und stößt eine Echtzeit-
     Neuberechnung der eigenen Fit-Scores im Hintergrund an.
     """
     with get_db() as conn:
         cursor = conn.cursor()
 
-        # Nur die eigenen Profile löschen (U3) — fremde Profile bleiben unberührt
+        # Nur die eigenen Profile löschen, fremde Profile bleiben unberührt
         cursor.execute("DELETE FROM user_profile WHERE user_id = ?", (user_id,))
 
-        # Serverseitige Längenbegrenzung des Freitexts (U4): hart abschneiden,
+        # Serverseitige Längenbegrenzung des Freitexts: hart abschneiden,
         # damit kein langer Block in Profil und Bewertung landet.
         priorities_text = (profile_req.priorities_text or "").strip()[:PRIORITIES_TEXT_MAX_LEN]
 
@@ -706,7 +702,7 @@ async def save_user_profile(
             "industry": "",
             "profession": profile_req.profession
         }
-        
+
         cursor.execute("""
             INSERT INTO user_profile (user_id, full_text, parsed_json)
             VALUES (?, ?, ?)
@@ -714,7 +710,7 @@ async def save_user_profile(
 
         conn.commit()
 
-    # Echtzeit-Neuberechnung der EIGENEN Fit-Scores anstoßen (U3)
+    # Echtzeit-Neuberechnung der EIGENEN Fit-Scores anstoßen
     await recalculate_all_job_scores(profile_dict, user_id)
 
     return {
@@ -730,10 +726,10 @@ class RecalculateFitRequest(BaseModel):
 async def recalculate_fit(
     request: RecalculateFitRequest,
     user_id: int = Depends(auth.current_user),
-):
+) -> dict[str, Any]:
     """
     Nimmt eine neue Fokus-Jobrolle entgegen, aktualisiert das eigene Profil
-    und berechnet die Fit-Scores der eigenen Stellen in Echtzeit neu (U3).
+    und berechnet die Fit-Scores der eigenen Stellen in Echtzeit neu.
     """
     target_role = request.target_role.strip()
     if not target_role:
@@ -742,7 +738,7 @@ async def recalculate_fit(
     with get_db() as conn:
         cursor = conn.cursor()
 
-        # 1. Update user_profile target_roles (nur eigenes Profil, U3)
+        # 1. Update user_profile target_roles (nur eigenes Profil)
         cursor.execute(
             "SELECT id, parsed_json FROM user_profile WHERE user_id = ? ORDER BY id DESC LIMIT 1",
             (user_id,),
@@ -751,17 +747,13 @@ async def recalculate_fit(
 
         if row:
             profile_id = row["id"]
-            try:
-                profile_data = json.loads(row["parsed_json"])
-            except Exception:
-                profile_data = {}
+            profile_data = _json_object(row["parsed_json"])
             profile_data["target_roles"] = [target_role]
             cursor.execute("UPDATE user_profile SET parsed_json = ?, last_updated = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?", (json.dumps(profile_data, ensure_ascii=False), profile_id, user_id))
         else:
             # Erstelle ein neues abgeleitetes Profil
-            from cv_parser import CVParser
             derived = CVParser.generate_derived_profile(target_role, "", 25)
-            cursor.execute("INSERT INTO user_profile (user_id, full_text, parsed_json) VALUES (?, ?, ?)", (user_id, f"Generiertes Profil für Fokus {target_role}", json.dumps(derived.dict(), ensure_ascii=False)))
+            cursor.execute("INSERT INTO user_profile (user_id, full_text, parsed_json) VALUES (?, ?, ?)", (user_id, f"Generiertes Profil für Fokus {target_role}", json.dumps(derived.model_dump(), ensure_ascii=False)))
 
         # Holen des aktualisierten Profils
         cursor.execute(
@@ -779,74 +771,48 @@ async def recalculate_fit(
 # --- SYSTEM-STATUS & HEALTH-CHECK ENDPUNKTE ---
 
 # Globaler Status-Cache (wird beim Startup und bei jedem /api/system-status Call aktualisiert)
-_system_status_cache = {}
+_system_status_cache: dict[str, dict[str, Any]] = {}
 
-async def _run_system_health_check() -> dict:
-    """
-    Führt eine vollständige Prüfung aller kritischen Dienste durch und gibt
-    ein detailliertes Status-Objekt zurück. Wird beim Startup und auf Anfrage ausgeführt.
-    """
-    import httpx
-    status = {
-        "gemini_api": {"ok": False, "mode": "regelbasiert", "message": ""},
-        "overpass": {"ok": False, "message": ""},
-        "overall_ok": False
-    }
-
-    # --- 1. BEWERTUNG: bewusst regelbasiert, kein Gemini (Entscheidung 12.10.2026) ---
-    # Früher wurde hier der GEMINI_API_KEY mit einem echten Aufruf geprüft. Die
-    # Bewertung läuft jetzt immer lokal, ein gesetzter Key wird ignoriert.
-    status["gemini_api"] = {
-        "ok": True,
-        "mode": "regelbasiert",
-        "message": "ℹ️ Bewertung läuft lokal und regelbasiert. Gemini ist bewusst abgeschaltet, es gehen keine Profildaten an Google."
-    }
-    print("[System-Check] ℹ️  Bewertung regelbasiert, Gemini bewusst abgeschaltet.")
-
-    # --- 2. OVERPASS SERVER CHECK (erster verfügbarer Server) ---
-    overpass_servers = [
-        "https://overpass-api.de/api/interpreter",
-        "https://overpass.kumi.systems/api/interpreter",
-        "https://overpass.private.coffee/api/interpreter",
-    ]
-    overpass_ok = False
-    overpass_ok_server = ""
-    async with httpx.AsyncClient(timeout=6) as client:
-        for server in overpass_servers:
-            try:
-                # Minimalst-Query zum Testen der Verbindung
-                resp = await client.post(server, data={"data": "[out:json][timeout:5]; node(1); out;"})
-                if resp.status_code < 500:
-                    overpass_ok = True
-                    overpass_ok_server = server
-                    break
-            except Exception:
-                continue
-
-    if overpass_ok:
-        status["overpass"] = {
+async def _run_system_health_check() -> dict[str, dict[str, Any]]:
+    """Prüft, ob einer der OpenStreetMap-Server für die Firmensuche antwortet."""
+    status: dict[str, dict[str, Any]] = {
+        "matching": {
             "ok": True,
-            "message": f"✅ OpenStreetMap Overpass-Server erreichbar ({overpass_ok_server.split('/')[2]}). Firmen-Discovery voll funktionsfähig."
-        }
-        print(f"[System-Check] ✅ Overpass Server erreichbar: {overpass_ok_server}")
-    else:
-        status["overpass"] = {
-            "ok": False,
-            "message": "⚠️ Alle Overpass-Server (OpenStreetMap) sind aktuell nicht erreichbar. Das Finden neuer Firmen ist eingeschränkt — stattdessen springen passende Firmen aus früheren Suchen ein. Bitte Internetverbindung prüfen."
-        }
-        print("[System-Check] ⚠️  Alle Overpass-Server nicht erreichbar! Fallback auf DB-Cache aktiv.")
+            "mode": "regelbasiert",
+            "message": "ℹ️ Die Bewertung läuft lokal nach festen Regeln. Profildaten verlassen den Rechner nicht.",
+        },
+    }
+    async with httpx.AsyncClient(timeout=6) as client:
+        for server in DiscoveryEngine.OVERPASS_SERVERS:
+            try:
+                # Kleinste gültige Abfrage, es geht nur um die Verbindung.
+                response = await client.post(server, data={"data": "[out:json][timeout:5]; node(1); out;"})
+            except httpx.HTTPError as e:
+                print(f"[System-Check] {server} nicht erreichbar: {e}")
+                continue
+            if response.status_code < 500:
+                host = httpx.URL(server).host
+                status["overpass"] = {
+                    "ok": True,
+                    "message": f"✅ OpenStreetMap-Server erreichbar ({host}). Die Firmensuche ist voll verfügbar.",
+                }
+                return status
 
-    # Overall OK nur wenn mindestens Overpass oder DB-Cache vorhanden ist
-    status["overall_ok"] = True  # App läuft immer, nur mit unterschiedlicher Qualität
+    status["overpass"] = {
+        "ok": False,
+        "message": "⚠️ Alle OpenStreetMap-Server sind gerade nicht erreichbar. Neue Firmen lassen sich "
+                   "nur eingeschränkt finden, stattdessen springen passende Firmen aus früheren Suchen ein. "
+                   "Bitte prüfe deine Internetverbindung.",
+    }
     return status
 
 
 @app.get("/api/system-status")
-async def get_system_status(force_refresh: bool = False):
+async def get_system_status(force_refresh: bool = False) -> dict[str, Any]:
     """
     Gibt den aktuellen Systemstatus zurück: Bewertungsmodus, Overpass-Server.
     Wird vom Frontend beim Start abgerufen um dem User sofort klare Hinweise zu geben.
-    Ergebnis wird gecacht — force_refresh=true erzwingt eine neue Prüfung.
+    Ergebnis wird gecacht, force_refresh=true erzwingt eine neue Prüfung.
     """
     global _system_status_cache
     if not _system_status_cache or force_refresh:
@@ -857,16 +823,16 @@ async def get_system_status(force_refresh: bool = False):
 # --- WEBSOCKET ENDPUNKT FÜR LIVE-UPDATES ---
 
 @app.websocket("/api/ws/progress")
-async def websocket_progress(websocket: WebSocket):
+async def websocket_progress(websocket: WebSocket) -> None:
     """
     Hält eine dauerhafte WebSocket-Verbindung mit dem Frontend aufrecht,
     um Live-Logs und Fortschritte des Suchlaufs zu streamen.
 
-    Authentifiziert beim Handshake über das Session-Cookie (U3, KTD5): das
+    Authentifiziert beim Handshake über das Session-Cookie: das
     Upgrade wird nur akzeptiert, wenn ``jr_session`` zu einer gültigen Session
     auflöst. Unautorisierte Upgrades werden mit Code 1008 (Policy Violation)
     abgewiesen. Server-seitiges Routing pro ``user_id`` ist die neue
-    Sicherheitsgrenze — nicht mehr das clientseitige task_id-Filtern.
+    Sicherheitsgrenze, nicht mehr das clientseitige task_id-Filtern.
     """
     token = websocket.cookies.get(auth.SESSION_COOKIE_NAME)
     user_id = auth.resolve_session(token)
@@ -881,11 +847,10 @@ async def websocket_progress(websocket: WebSocket):
             # Verbindung aufrechterhalten und auf eventuelle Client-Nachrichten warten (Ping/Pong)
             await websocket.receive_text()
     except WebSocketDisconnect:
+        pass  # Fenster geschlossen, der normale Ausgang
+    finally:
         await task_manager.unregister_websocket(websocket, user_id)
-    except Exception as e:
-        print(f"[WebSocket Error] {e}")
-        await task_manager.unregister_websocket(websocket, user_id)
+
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
-
+    uvicorn.run(app, host="127.0.0.1", port=8000)

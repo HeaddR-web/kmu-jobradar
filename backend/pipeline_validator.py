@@ -3,6 +3,7 @@ Pipeline-Selbstvalidierung: Prüft Job-Ergebnisse auf bekannte Qualitätsproblem
 Wird nach jedem Suchlauf vom Scheduler aufgerufen und in Tests verwendet.
 """
 from collections import Counter
+
 from database import get_db
 from job_title import is_section_header
 
@@ -35,7 +36,7 @@ def validate_pipeline_results(jobs: list) -> list[str]:
     if len(set(scores)) == 1 and len(scores) > 3:
         warnings.append(
             f'Alle {len(scores)} Jobs haben identischen Score {scores[0]}'
-            ' — Matching läuft möglicherweise im Fallback'
+            ', Matching läuft möglicherweise im Fallback'
         )
 
     company_counts = Counter(j.get('company_name', '') for j in jobs)
@@ -56,8 +57,8 @@ def validate_pipeline_results(jobs: list) -> list[str]:
 def load_jobs_from_db(user_id: int | None = None) -> list[dict]:
     """Lädt aktuelle Jobs aus der DB für die Post-Pipeline-Validierung.
 
-    Mit ``user_id`` werden nur die Jobs dieses Nutzers geladen (U3-Isolation);
-    ohne wird — z. B. in alten Tests — der Gesamtbestand betrachtet.
+    Mit ``user_id`` werden nur die Jobs dieses Nutzers geladen;
+    ohne wird, z. B. in alten Tests, der Gesamtbestand betrachtet.
     """
     with get_db() as conn:
         if user_id is not None:

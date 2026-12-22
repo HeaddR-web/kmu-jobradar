@@ -16,7 +16,7 @@ Start:  JOBRADAR_EGRESS_LIVE=1 python test_egress_live.py
 import asyncio
 import os
 
-import ats_router
+import egress
 
 PASS = 0
 FAIL = 0
@@ -34,27 +34,27 @@ def check(cond, label):
 
 async def run_live() -> None:
     # (1) Positiv: echter HTTPS-Host durch den gehärteten Transport.
-    client = ats_router.make_guarded_client()
+    client = egress.make_guarded_client()
     try:
         r = await client.get("https://example.com")
         check(r.status_code == 200 and len(r.text) > 0,
               f"positiv: https://example.com -> {r.status_code} (TLS/SNI/Cert ok)")
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         check(False, f"positiv: https://example.com fehlgeschlagen: {type(e).__name__}: {e}")
     finally:
         await client.aclose()
 
     # (2) Negativ: Host löst (gepatcht) auf eine private IP -> Transport lehnt ab.
-    client2 = ats_router.make_guarded_client()
-    orig = ats_router._resolve_host_ips
-    ats_router._resolve_host_ips = lambda h: ["10.0.0.5"]
+    client2 = egress.make_guarded_client()
+    orig = egress._resolve_host_ips
+    egress._resolve_host_ips = lambda h: ["10.0.0.5"]
     refused = False
     try:
         await client2.get("https://example.com")
-    except Exception as e:  # noqa: BLE001
-        refused = "Egress-Guard" in str(e) or isinstance(e, ats_router.httpx.ConnectError)
+    except Exception as e:
+        refused = "Egress-Guard" in str(e) or isinstance(e, egress.httpx.ConnectError)
     finally:
-        ats_router._resolve_host_ips = orig
+        egress._resolve_host_ips = orig
         await client2.aclose()
     check(refused, "negativ: private Auflösung am Transport abgelehnt (kein Connect)")
 

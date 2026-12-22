@@ -1,0 +1,30 @@
+# Nur Einstellungen für die Prüfwerkzeuge, kein Paket.
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "BLE", "S110", "S112", "C4", "PLE", "RUF100", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# Die Tests setzen ihre Umgebung vor dem Import, und ihr Lauf soll jeden Fehler
+# als FAIL melden statt abzubrechen.
+"test_*.py" = ["E402", "BLE001", "S110"]
+
+[tool.mypy]
+files = ["."]
+exclude = "^test_"
+python_version = "3.12"
+disallow_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+# scikit-learn liefert keine Typangaben mit.
+module = "sklearn.*"
+ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["."]
+omit = ["test_*.py", "sabotage.py"]
+branch = true
