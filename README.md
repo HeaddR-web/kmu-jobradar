@@ -73,7 +73,7 @@ Bei jedem Push laufen auf GitHub, ohne Zugriff auf echte Quellen:
 | Sabotage-Lauf | 29 absichtlich kaputte Fassungen, zum Beispiel „leerer Lauf löscht den Bestand“. Die Tests bemerken 29 von 29. Ein Absturz zählt nicht als bemerkt. |
 | Linter und Typprüfung | `ruff` für alles, `mypy` für den Programmcode, dort haben alle Funktionen Typangaben |
 
-Die Tests decken 77 % des Codes ab (mit Verzweigungen gemessen). Wenig geprüft sind die Teile, die vor allem fremde Dienste befragen: die Suche nach Firmen und Domains (33 und 37 %) und das Lesen gewöhnlicher Karriereseiten (22 %).
+Die Tests decken 77 % des Codes ab (mit Verzweigungen gemessen). Wenig geprüft sind die Teile, die vor allem fremde Dienste befragen: die Suche nach Firmen und Domains (46 und 37 %) und das Lesen gewöhnlicher Karriereseiten (22 %).
 
 ```bash
 cd backend
