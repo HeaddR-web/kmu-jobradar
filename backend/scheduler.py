@@ -562,7 +562,13 @@ class ResearchRun:
         return [c for c in companies if c["website"]]
 
     def _remember_company(self, name: str, domain: str, address: dict | None = None) -> None:
-        """Merkt eine Firma für das Speichern vor. Ohne Adresse gilt der Suchort."""
+        """Merkt eine Firma für das Speichern vor. Ohne Adresse gilt der Suchort.
+
+        Der erste Eintrag bleibt: Firmen aus OpenStreetMap kommen zuerst und haben
+        eine Anschrift, der spätere Fund über die Portale kennt nur den Suchort.
+        """
+        if name in self.companies:
+            return
         address = address or {"city": self.cities[0]}
         self.companies[name] = {
             "domain": domain,

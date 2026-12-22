@@ -60,6 +60,15 @@ FEHLER = [
     ("Fehlertext geht an den Browser", "scheduler.py",
      '"Der Suchlauf ist an einem internen Fehler gescheitert. Einzelheiten stehen im Server-Protokoll."',
      'f"Der Suchlauf ist gescheitert: {e}"', INTEGRATION),
+    ("späterer Fund überschreibt die Anschrift", "scheduler.py",
+     "        if name in self.companies:\n            return\n", "", INTEGRATION),
+    # Kaputte Antworten fremder Dienste
+    ("leerer Eintrag beendet die Firmensuche", "discovery_engine.py",
+     'element.get("tags") if isinstance(element, dict) else None', 'element.get("tags")', SOURCES),
+    ("Datum im Jahr 9999 kostet die Abfrage", "job_portals.py",
+     "except (ValueError, OverflowError):", "except ValueError:", SOURCES),
+    ("Kennung am Dateianfang macht JSON unlesbar", "egress.py",
+     "json.loads(self.content)", "json.loads(self.text)", ATS),
     # Suche
     ("Sonderzeichen erreichen die Abfragesprache", "main.py",
      """" ".join(f'"{w}"' for w in words)""", '" ".join(words)', INTEGRATION),

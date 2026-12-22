@@ -5,6 +5,7 @@ __pycache__/
 
 # Python virtualenvs (local dev/test)
 .venv/
+.venv.alt-*/
 venv/
 
 # Secrets & local config

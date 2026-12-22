@@ -260,7 +260,7 @@ class BufferedResponse:
         return self.content.decode("utf-8", "replace")
 
     def json(self) -> Any:
-        return json.loads(self.text)
+        return json.loads(self.content)  # aus Bytes: erkennt BOM und UTF-16 selbst
 
 
 async def guarded_get(client: httpx.AsyncClient, url: str, *,

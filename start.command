@@ -48,7 +48,12 @@ else
     # venv mit dem gefundenen Python (neu) anlegen, falls nicht modern genug.
     if [ ! -x ".venv/bin/python" ] || ! py_ok ".venv/bin/python"; then
         echo "      Lege virtuelles Environment (.venv) mit $PYBASE an ..."
-        rm -rf .venv
+        # Ein altes Environment nur beiseitelegen, es könnte eigene Pakete enthalten.
+        if [ -e .venv ]; then
+            ALT=".venv.alt-$(date +%Y%m%d-%H%M%S)"
+            mv .venv "$ALT" || { echo "Altes .venv ließ sich nicht umbenennen"; read -r _; exit 1; }
+            echo "      Das bisherige .venv liegt jetzt unter backend/$ALT"
+        fi
         "$PYBASE" -m venv .venv || { echo "venv-Anlage fehlgeschlagen"; read -r _; exit 1; }
     fi
     PY=".venv/bin/python"

@@ -225,13 +225,18 @@ class DiscoveryEngine:
     def _companies_from_osm(data: dict) -> list[dict]:
         """Macht aus der Overpass-Antwort Firmen, je Name nur eine."""
         companies: dict[str, dict] = {}
-        for element in data.get("elements") or []:
-            tags = element.get("tags") or {}
+        elements = data.get("elements")
+        for element in elements if isinstance(elements, list) else []:
+            tags = element.get("tags") if isinstance(element, dict) else None
+            if not isinstance(tags, dict):
+                continue  # ein kaputter Eintrag darf den Suchlauf nicht beenden
             name = tags.get("name") or tags.get("operator") or tags.get("brand")
-            if not name:
+            if not isinstance(name, str) or not name:
                 continue
             # Flächen (way) tragen ihre Koordinate unter "center".
-            position = element if "lat" in element else element.get("center") or {}
+            position = element if "lat" in element else element.get("center")
+            if not isinstance(position, dict):
+                position = {}
             street = tags.get("addr:street", "")
             companies.setdefault(name.lower().strip(), {
                 "name": name,

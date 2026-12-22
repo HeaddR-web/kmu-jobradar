@@ -570,6 +570,39 @@ def test_ba_felder():
         fail(f'lückenhafter Eintrag: {leer}')
 
 
+def test_kaputtes_datum():
+    print('\n--- Bundesagentur: unbrauchbares Datum kostet nicht die Abfrage ---')
+    for datum in (20261201, "9999-12-31", "gestern", ["2026-12-01"]):
+        dienst = _BaDienst(lambda p, d=datum: (200, {"maxErgebnisse": 1, "ergebnisliste": [
+            {"stellenangebotsTitel": "Tester", "referenznummer": "1", "aenderungsdatum": d}]}))
+        treffer = dienst.abfragen(lambda m: m.BundesagenturClient.search_jobs("Tester", "Berlin", 25))
+        if isinstance(treffer, list) and len(treffer) == 1 and treffer[0]["expires_at"][:2] == "20":
+            ok(f'{datum!r}: Stelle bleibt, Ablauf ersatzweise ab heute')
+        else:
+            fail(f'{datum!r}: {treffer!r}')
+
+
+def test_osm_kaputte_eintraege():
+    print('\n--- OpenStreetMap: kaputte Einträge überspringen ---')
+    from discovery_engine import DiscoveryEngine
+    gut = {"type": "way", "center": {"lat": 48.1, "lon": 11.5}, "tags": {"name": "Muster GmbH"}}
+    for was, elemente in {
+        "leerer Eintrag": [None, gut], "Tags als Liste": [{"tags": ["name"]}, gut],
+        "Name als Zahl": [{"tags": {"name": 7}}, gut],
+    }.items():
+        try:
+            namen = [(f["name"], f["latitude"]) for f in DiscoveryEngine._companies_from_osm({"elements": elemente})]
+        except Exception as e:
+            namen = repr(e)
+        (ok if namen == [("Muster GmbH", 48.1)] else fail)(f'{was}: {namen}')
+    for was, elemente in {"Liste ist eine Zahl": 5, "Liste fehlt": None}.items():
+        try:
+            firmen = DiscoveryEngine._companies_from_osm({"elements": elemente})
+        except Exception as e:
+            firmen = repr(e)
+        (ok if firmen == [] else fail)(f'{was}: {firmen}')
+
+
 def test_ba_seiten_und_ausfall():
     print('\n--- Bundesagentur: Blättern und Ausfall ---')
 
@@ -684,6 +717,8 @@ def main():
     test_berufsfeld_mapping()
     test_location_query_no_was_no_zeitarbeit()
     test_ba_felder()
+    test_kaputtes_datum()
+    test_osm_kaputte_eintraege()
     test_ba_seiten_und_ausfall()
     test_staffing_detection()
     test_role_family_demotion()

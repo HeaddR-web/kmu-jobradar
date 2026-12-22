@@ -78,7 +78,7 @@ def _calculate_expiry(published_date: str, days: int = 60) -> str:
             if pub.tzinfo is None:
                 pub = pub.replace(tzinfo=UTC)
             return (pub + timedelta(days=days)).isoformat()
-    except ValueError:
+    except (ValueError, OverflowError):  # OverflowError: Jahr 9999
         logger.debug("Unlesbares Veröffentlichungsdatum: %r", published_date)
     return (datetime.now(UTC) + timedelta(days=days)).isoformat()
 
@@ -199,7 +199,9 @@ class BundesagenturClient:
 
         # Letzte Änderung statt erstem Tag: Daueranzeigen laufen oft Monate und wären
         # sonst beim Speichern schon abgelaufen.
-        published_date = s.get("aenderungsdatum") or s.get("datumErsteVeroeffentlichung") or ""
+        published_date = s.get("aenderungsdatum") or s.get("datumErsteVeroeffentlichung")
+        if not isinstance(published_date, str):
+            published_date = ""
 
         return {
             "title": titel,

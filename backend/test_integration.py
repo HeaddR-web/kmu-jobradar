@@ -573,6 +573,22 @@ async def test_direktlink():
           and "arbeitsagentur.de" in links.get("Python Entwickler (m/w/d)", ""), str(links))
 
 
+async def test_firmendaten_bleiben():
+    print("\n--- Fund über das Portal überschreibt keine vollständige Firma ---")
+    netz = Netz().anschliessen()
+    # Dieselbe Firma aus OpenStreetMap, mit Anschrift und anders geschriebener Adresse.
+    netz.osm = [{**_firma("Nordwind Software GmbH", "https://www.nordwind.example/", 51.3, 6.8, "Ratingen"),
+                 "street": "Hafenweg 4"}]
+    user_id = _nutzer("firmendaten@test.local")
+    await _suchlauf(user_id)
+    zeile = _sql("SELECT street, city, latitude FROM companies WHERE user_id = ? AND name = 'Nordwind Software GmbH'",
+                 (user_id,))
+    check("Straße, Ort und Koordinaten bleiben", [tuple(z) for z in zeile] == [("Hafenweg 4", "Ratingen", 51.3)],
+          str([tuple(z) for z in zeile]))
+    check("Karriereseite wurde über beide Adressen besucht", netz.besuchte_seiten == [
+        "https://www.nordwind.example/", "https://nordwind.example"], str(netz.besuchte_seiten))
+
+
 async def test_stoerungen():
     print("\n--- Einzelne Quellen hängen oder sind kaputt ---")
     netz = Netz().anschliessen()
@@ -708,6 +724,7 @@ async def main_test():
     for test in (test_normalfall, test_behalten, test_ohne_treffer, test_portal_aus_mit_treffern, test_speichern_scheitert, test_arbeitgeber,
                  test_titel, test_unbrauchbarer_ort, test_ortsdienst_antworten, test_teilweise_bekannt,
                  test_firmen_reserve, test_abbruch, test_direktlink, test_stoerungen,
+                 test_firmendaten_bleiben,
                  test_auswahl, test_endpunkt, test_suche):
         await test()
     print(f"\n{PASS} bestanden, {FAIL} fehlgeschlagen")

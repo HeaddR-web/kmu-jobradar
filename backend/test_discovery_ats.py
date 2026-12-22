@@ -254,6 +254,10 @@ def test_greenhouse_json_extractor():
     check(len(jobs) == 2, f"greenhouse: 2 Stellen (got {len(jobs)})")
     check(all(isinstance(u, str) and u.startswith("http") for _, u in jobs),
           "greenhouse: alle URLs echte Strings")
+    # Manche Server stellen dem JSON eine unsichtbare Kennung voran (BOM).
+    install_routes({"boards-api.greenhouse.io/v1/boards/acme/jobs": FakeResponse(200, "\ufeff" + body)})
+    jobs = run(ats_router.extract_greenhouse(FakeAsyncClient(), "acme"))
+    check(len(jobs) == 2, f"greenhouse: 2 Stellen trotz BOM (got {len(jobs)})")
 
 
 def test_lever_json_extractor():
