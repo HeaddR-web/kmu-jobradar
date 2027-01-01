@@ -652,7 +652,7 @@ SOFTGARDEN_LISTE = """<div class="matchContainer">
         <a href="../job/222/Verkauf?l=de">Verkauf (m/w/d)</a></div></div>
   </div></div>"""
 SOFTGARDEN_STELLE = """<html><script type="application/ld+json">{"@type": "JobPosting",
-  "title": "IT Support 1st & 2nd Level (m/w/d)", "description": "<p>Du hilfst den Kollegen bei Technikfragen.</p>",
+  "title": "IT Support 1st & 2nd Level (m/w/d)", "description": "<p>Du hilfst den <b>Kollegen</b> der W&amp;B.</p><ul><li>Java</li><li>Linux</li></ul>",
   "baseSalary": {"value": {"minValue": 0.0, "maxValue": 0.0}},
   "jobLocation": {"address": {"addressLocality": "Lübeck"}}}</script></html>"""
 
@@ -668,7 +668,9 @@ def test_softgarden_extractor():
     if len(jobs) == 2:
         check(jobs[0][0].startswith("IT Support 1st & 2nd Level (m/w/d)\nOrt: Lübeck, Hamburg\n"),
               f"softgarden: Titel und beide Orte aus der Liste (got {jobs[0][0][:80]!r})")
-        check("Du hilfst den Kollegen" in jobs[0][0], "softgarden: Volltext der Einzelseite")
+        volltext = " ".join(jobs[0][0].split())
+        check("Du hilfst den Kollegen der W&B. Java Linux" in volltext and "<" not in volltext,
+              f"softgarden: Volltext der Einzelseite ohne HTML-Tags (got {volltext[-60:]!r})")
         check(jobs[0][1] == "https://acme.softgarden.io/job/111?l=de", f"softgarden: Link (got {jobs[0][1]})")
         check(jobs[1][0] == "Verkauf (m/w/d)", "softgarden: ohne Ort und Einzelseite bleibt der Titel")
 

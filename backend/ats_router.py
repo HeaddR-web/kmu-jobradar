@@ -566,7 +566,8 @@ async def extract_softgarden(client: httpx.AsyncClient, company: str) -> list[Jo
     async def detail(c: httpx.AsyncClient, url: str) -> str:
         posting = await _fetch_ok(c, url, timeout=DETAIL_REQUEST_TIMEOUT)
         jobs = DOMSegmenter._extract_json_ld_jobs(posting.text, url) if posting else []
-        return jobs[0][0] if jobs else ""
+        # Die Beschreibung ist HTML. Blieben die Tags stehen, läse die Bewertung sie mit.
+        return BeautifulSoup(jobs[0][0], "html.parser").get_text(" ").strip() if jobs else ""
 
     return await _enrich_with_detail(client, items, detail)
 
