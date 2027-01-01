@@ -638,6 +638,71 @@ def test_teamtailor_xxe_safe():
     check(malformed == [], "teamtailor: malformed XML -> [] (kein Crash)")
 
 
+# Aufbau wie auf echten Karriereseiten (01.01.2027), Firma und Stellen erfunden.
+SOFTGARDEN_LISTE = """<div class="matchContainer">
+  <div class="matchElement matchHeadline"><div class="matchValue title">Titel</div></div>
+  <div class="outputContainer">
+    <div class="matchElement" id="job_id_111">
+      <div class="matchValue date">30.11.26</div><div target="_blank" class="matchValue title">
+        <a href="../job/111/IT-Support?jobDbPVId=1&amp;l=de" target="_blank">IT Support 1st &amp; 2nd Level (m/w/d)</a>
+      </div><div class="matchValue audience">Berufseinsteiger</div><div class="matchValue ProjectGeoLocationCity">
+        <div><div class="location-container"><span class="location-view-item">Lübeck,</span></div></div>
+        <div><div class="location-container"><span class="location-view-item">Hamburg</span></div></div>
+      </div></div><div class="matchElement" id="job_id_222"><div class="matchValue title">
+        <a href="../job/222/Verkauf?l=de">Verkauf (m/w/d)</a></div></div>
+  </div></div>"""
+SOFTGARDEN_STELLE = """<html><script type="application/ld+json">{"@type": "JobPosting",
+  "title": "IT Support 1st & 2nd Level (m/w/d)", "description": "<p>Du hilfst den <b>Kollegen</b> der W&amp;B.</p><ul><li>Java</li><li>Linux</li></ul>",
+  "baseSalary": {"value": {"minValue": 0.0, "maxValue": 0.0}},
+  "jobLocation": {"address": {"addressLocality": "Lübeck"}}}</script></html>"""
+
+
+def test_softgarden_extractor():
+    install_routes({
+        "acme.softgarden.io/job/111": FakeResponse(200, SOFTGARDEN_STELLE, "text/html"),
+        "acme.softgarden.io/de/vacancies": FakeResponse(200, SOFTGARDEN_LISTE, "text/html"),
+    })
+    jobs = run(ats_router.extract_softgarden(FakeAsyncClient(), "acme"))
+    restore_httpx()
+    check(len(jobs) == 2, f"softgarden: 2 Stellen, Kopfzeile zählt nicht (got {len(jobs)})")
+    if len(jobs) == 2:
+        check(jobs[0][0].startswith("IT Support 1st & 2nd Level (m/w/d)\nOrt: Lübeck, Hamburg\n"),
+              f"softgarden: Titel und beide Orte aus der Liste (got {jobs[0][0][:80]!r})")
+        volltext = " ".join(jobs[0][0].split())
+        check("Du hilfst den Kollegen der W&B. Java Linux" in volltext and "<" not in volltext,
+              f"softgarden: Volltext der Einzelseite ohne HTML-Tags (got {volltext[-60:]!r})")
+        check(jobs[0][1] == "https://acme.softgarden.io/job/111?l=de", f"softgarden: Link (got {jobs[0][1]})")
+        check(jobs[1][0] == "Verkauf (m/w/d)", "softgarden: ohne Ort und Einzelseite bleibt der Titel")
+
+    # Unbekannte Firma: softgarden antwortet mit 404.
+    install_routes({})
+    unknown = run(ats_router.extract_softgarden(FakeAsyncClient(), "gibtsnicht"))
+    restore_httpx()
+    check(unknown == [], "softgarden: unbekannte Firma -> []")
+
+
+def test_softgarden_hostile_and_broken():
+    seite = ('<div id="job_id_5"><div class="title"><a href="https://evil.example/job/5">Falle</a></div></div>'
+             '<div id="job_id_../../x"><div class="title"><a href="#">Pfad</a></div></div>'
+             '<div id="job_id_6"><div class="title"></div></div><div id="job_id_7"></div>')
+    install_routes({"/de/vacancies": FakeResponse(200, seite, "text/html")})
+    jobs = run(ats_router.extract_softgarden(FakeAsyncClient(), "acme"))
+    hit_evil = any("evil.example" in call for call in FakeAsyncClient.get_calls)
+    restore_httpx()
+    check(jobs == [("Falle", "https://acme.softgarden.io/job/5?l=de")] and not hit_evil,
+          f"softgarden hostile: kein fremder Link, kaputte Einträge fallen weg (got {jobs})")
+
+
+def test_softgarden_detection():
+    d = detect_by_suffix("https://acme.softgarden.io/de/vacancies")
+    check(d.provider == ats_router.SOFTGARDEN and d.identifier == "acme", f"softgarden suffix -> {d.identifier}")
+    check(not detect_by_suffix("https://app.softgarden.io/x").found, "softgarden: app. ist keine Firma")
+    d = detect_by_fingerprint('<img src="https://app.softgarden.io/logo.png">'
+                              '<a href="https://acme.softgarden.io/de/vacancies">Jobs</a>')
+    check(d.provider == ats_router.SOFTGARDEN and d.identifier == "acme",
+          f"softgarden fingerprint: Firma statt app. (got {d.identifier})")
+
+
 def test_redirect_ssrf_guard_on_extractor():
     # Ein erkannter Provider, dessen Feed per 30x auf eine PRIVATE IP umleitet, darf
     # NICHT gefolgt werden -> Extraktor liefert [] und stellt keinen internen Request.
@@ -700,9 +765,9 @@ def test_detected_provider_failure_falls_through():
 
 
 def test_out_of_scope_consolidated():
-    check(set(ats_router.OUT_OF_SCOPE_PROVIDERS) == {"softgarden", "dvinci"},
-          f"out-of-scope: nur noch softgarden/dvinci (got {ats_router.OUT_OF_SCOPE_PROVIDERS})")
-    for prov in ("smartrecruiters", "bamboohr", "teamtailor"):
+    check(set(ats_router.OUT_OF_SCOPE_PROVIDERS) == {"dvinci"},
+          f"out-of-scope: nur noch dvinci (got {ats_router.OUT_OF_SCOPE_PROVIDERS})")
+    for prov in ("smartrecruiters", "bamboohr", "teamtailor", "softgarden"):
         check(prov in ats_router._EXTRACTORS,
               f"out-of-scope: {prov} ist jetzt verdrahtet")
 
@@ -984,6 +1049,9 @@ if __name__ == "__main__":
     test_bamboohr_extractor()
     test_teamtailor_rss_extractor()
     test_teamtailor_xxe_safe()
+    test_softgarden_extractor()
+    test_softgarden_hostile_and_broken()
+    test_softgarden_detection()
     test_redirect_ssrf_guard_on_extractor()
     test_response_size_cap()
     test_detected_provider_failure_falls_through()

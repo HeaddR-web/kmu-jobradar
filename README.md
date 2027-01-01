@@ -29,7 +29,7 @@ flowchart TD
 
 1. **Standort zuerst.** Ort und Radius bestimmen das Inventar. Der eingegebene Beruf wird auf Berufsfelder der Bundesagentur abgebildet und dient als Filter und Ranking-Signal. Nur wenn kein Berufsfeld passt, wird wörtlich gesucht, mit Synonymen.
 2. **Zwei Wege zur Stelle.** Die Bundesagentur ist die Hauptquelle. Parallel sucht JobRadar Firmen aus OpenStreetMap und liest deren Karriereseiten.
-3. **Strukturiert vor geraten.** Erkennt das Programm ein Bewerbungssystem (Personio, Greenhouse, Lever, Recruitee, Ashby, Workable, SmartRecruiters, BambooHR, Teamtailor), nutzt es dessen öffentliche Daten. Sonst liest es `JobPosting`-Angaben nach schema.org, und erst danach zerlegt es den Seitentext.
+3. **Strukturiert vor geraten.** Erkennt das Programm ein Bewerbungssystem (Personio, Greenhouse, Lever, Recruitee, Ashby, Workable, SmartRecruiters, BambooHR, Teamtailor, softgarden), nutzt es dessen öffentliche Daten. Sonst liest es `JobPosting`-Angaben nach schema.org, und erst danach zerlegt es den Seitentext.
 4. **Ranking in zwei Stufen.** Ein günstiger Vor-Rang über alle Kandidaten (TF-IDF und Kosinus-Ähnlichkeit), danach die genauere Bewertung der besten 120. Zeitarbeits-Anzeigen werden erkannt und abgewertet, aber nicht gelöscht.
 
 | Datei | Aufgabe |

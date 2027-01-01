@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 from xml.etree.ElementTree import Element, ParseError
 
 import httpx
+from bs4 import BeautifulSoup
 from defusedxml.ElementTree import fromstring as parse_untrusted_xml
 
 from dom_segmenter import DOMSegmenter
@@ -45,11 +46,11 @@ WORKABLE = "workable"
 SMARTRECRUITERS = "smartrecruiters"
 BAMBOOHR = "bamboohr"
 TEAMTAILOR = "teamtailor"
+SOFTGARDEN = "softgarden"
 
 # Auth-pflichtige ATS ohne öffentlichen No-Auth-Pfad bleiben OUT OF SCOPE
-# (-> Fallback auf Heuristik). Softgarden: Frontend-API v3 braucht einen pro-Mandant
-# anzulegenden Client-Token (live 401), kein Slug-only-Pfad. d.vinci: auth-pflichtig.
-OUT_OF_SCOPE_PROVIDERS = ("softgarden", "dvinci")
+# (-> Fallback auf Heuristik). d.vinci: auth-pflichtig.
+OUT_OF_SCOPE_PROVIDERS = ("dvinci",)
 
 # Default-Deckel für Detail-Abrufe pro Firma (Anzahl, nicht Rate). Hält das
 # Request-Volumen pro Domain im Rahmen; gegen reale Firmen nachjustierbar.
@@ -107,6 +108,9 @@ def _safe_url(*candidates: object) -> str:
 # --------------------------------------------------------------------------- #
 
 # (Anbieter, regex über den Host). Billigste Signale: reines Suffix-/Pfad-Matching.
+# softgarden.io trägt neben den Firmen auch eigene Dienste (Bilder, Anmeldung, Schnittstelle).
+_SOFTGARDEN_HOST = r"(?<![a-z0-9\-_.])(?!(?:www|app|api|static|dev)\.)(?P<id>[a-z0-9\-]+)\.softgarden\.io"
+
 _SUFFIX_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (PERSONIO, re.compile(r"^(?P<id>[a-z0-9\-]+)\.jobs\.personio\.(de|com)$")),
     (RECRUITEE, re.compile(r"^(?P<id>[a-z0-9\-]+)\.recruitee\.com$")),
@@ -121,6 +125,7 @@ _SUFFIX_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (SMARTRECRUITERS, re.compile(r"^careers\.smartrecruiters\.com$")),  # companyId im Pfad
     (BAMBOOHR, re.compile(r"^(?P<id>[a-z0-9\-]+)\.bamboohr\.com$")),
     (TEAMTAILOR, re.compile(r"^(?P<id>[a-z0-9\-]+)\.teamtailor\.com$")),
+    (SOFTGARDEN, re.compile(rf"^{_SOFTGARDEN_HOST}$")),
 ]
 
 
@@ -187,6 +192,7 @@ _FINGERPRINT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # Teamtailor: {company}.teamtailor.com, auch auf Custom-Domain-Career-Sites trägt
     # das eingebettete Karriere-Widget diese Host-Referenz.
     (TEAMTAILOR, re.compile(r"(?P<id>[a-z0-9\-_]+)\.teamtailor\.com", re.I)),
+    (SOFTGARDEN, re.compile(_SOFTGARDEN_HOST, re.I)),
 ]
 
 
@@ -533,6 +539,39 @@ async def extract_teamtailor(client: httpx.AsyncClient, company: str) -> list[Jo
     return await _enrich_with_detail(client, items, detail)
 
 
+async def extract_softgarden(client: httpx.AsyncClient, company: str) -> list[Job]:
+    """softgarden: öffentliche Stellenliste als HTML, der Volltext steckt als JSON-LD auf der Einzelseite.
+
+    Die Schnittstelle von softgarden verlangt einen Token je Firma, die Karriereseite nicht.
+    Geblättert wird dort nur im Browser, das erste HTML enthält schon alle Stellen.
+    """
+    base = f"https://{company}.softgarden.io"
+    page = await _fetch_ok(client, f"{base}/de/vacancies")
+    if page is None:
+        return []
+
+    items: list[tuple[str, str, str]] = []
+    # Auch die Kopfzeile trägt die Klasse matchElement, nur echte Stellen haben job_id_<Nummer>.
+    for row in BeautifulSoup(page.text, "html.parser").find_all(id=re.compile(r"^job_id_[0-9]+$")):
+        link = row.select_one(".title a")
+        title = link.get_text(" ", strip=True) if link else ""
+        if not title:
+            continue
+        # Alle Orte stehen nur hier, das JSON-LD der Einzelseite nennt bloß den ersten.
+        places = [span.get_text(" ", strip=True).strip(", ") for span in row.select(".location-view-item")]
+        # Der Link entsteht aus der Nummer, so kann kein fremder Link aus der Seite mitkommen.
+        url = f"{base}/job/{str(row['id']).removeprefix('job_id_')}?l=de"
+        items.append((_job_text(title, ", ".join(dict.fromkeys(p for p in places if p))), url, url))
+
+    async def detail(c: httpx.AsyncClient, url: str) -> str:
+        posting = await _fetch_ok(c, url, timeout=DETAIL_REQUEST_TIMEOUT)
+        jobs = DOMSegmenter._extract_json_ld_jobs(posting.text, url) if posting else []
+        # Die Beschreibung ist HTML. Blieben die Tags stehen, läse die Bewertung sie mit.
+        return BeautifulSoup(jobs[0][0], "html.parser").get_text(" ").strip() if jobs else ""
+
+    return await _enrich_with_detail(client, items, detail)
+
+
 _EXTRACTORS: dict[str, Callable[[httpx.AsyncClient, str], Awaitable[list[Job]]]] = {
     PERSONIO: extract_personio,
     GREENHOUSE: extract_greenhouse,
@@ -543,6 +582,7 @@ _EXTRACTORS: dict[str, Callable[[httpx.AsyncClient, str], Awaitable[list[Job]]]]
     SMARTRECRUITERS: extract_smartrecruiters,
     BAMBOOHR: extract_bamboohr,
     TEAMTAILOR: extract_teamtailor,
+    SOFTGARDEN: extract_softgarden,
 }
 
 
