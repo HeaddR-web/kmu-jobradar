@@ -33,6 +33,10 @@ FEHLER = [
      "            if not is_safe_public_url(target):", "            if False:", ATS),
     ("riesige Antwort wird ganz geladen", "egress.py",
      "if len(body) > MAX_BODY_BYTES:", "if False:", ATS),
+    ("softgarden-Dienst gilt als Firma", "ats_router.py",
+     "(?!(?:www|app|api|static|dev)\\.)", "", ATS),
+    ("Orte der softgarden-Liste fehlen", "ats_router.py",
+     'row.select(".location-view-item")', "[]", ATS),
     # Nutzer und Anmeldung
     ("Status fremder Stellen änderbar", "main.py",
      '"UPDATE jobs SET status = ? WHERE id = ? AND user_id = ?",',

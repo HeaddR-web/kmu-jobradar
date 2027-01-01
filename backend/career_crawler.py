@@ -44,6 +44,7 @@ class CareerCrawler:
     # Bewerbungsplattformen, denen der Crawler auch außerhalb der Firmendomain folgt.
     JOB_BOARDS: tuple[str, ...] = (
         "personio.de", "personio.com", "recruitee.com", "softgarden.de", "softgarden.com",
+        "softgarden.io",
         "join.com", "jobbase.io", "onlyfy.jobs", "workable.com", "prescreen.io", "jobs.de",
         "career.com", "dvinci.de",
     )
